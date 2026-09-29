@@ -76,13 +76,29 @@ export async function session({ fresh = false } = {}) {
   const opts = { headless: process.env.TB_HEADED !== "1", viewport: { width: 1280, height: 900 }, acceptDownloads: true };
   if (CHANNEL && ENGINE_NAME === "chromium") opts.channel = CHANNEL;
 
+  // Attaching is the better default when it is available, so TB_CDP can be left set permanently.
+  // That only works if a missing browser degrades instead of throwing: the port is up whenever the
+  // owner's Chrome is running and gone when it is not, and a tool that dies on the second case is a
+  // tool nobody leaves configured. So a failed attach falls through to this engine's own profile,
+  // loudly — silence here would leave a caller thinking it was driving a signed-in session when it
+  // was not. TB_CDP_STRICT=1 restores the hard failure for work that is pointless signed out.
   if (CDP) {
-    // Its own page, never one of theirs: navigating a tab out from under someone loses whatever
-    // they were doing in it.
-    browser = await chromium.connectOverCDP(CDP);
-    ctx = browser.contexts()[0];
-    if (!ctx) throw new Error(`nothing to attach to at ${CDP} — is the browser running with --remote-debugging-port?`);
-    attached = true;
+    try {
+      // Its own page, never one of theirs: navigating a tab out from under someone loses whatever
+      // they were doing in it.
+      browser = await chromium.connectOverCDP(CDP);
+      ctx = browser.contexts()[0];
+      if (!ctx) throw new Error(`nothing to attach to at ${CDP} — is the browser running with --remote-debugging-port?`);
+      attached = true;
+    } catch (e) {
+      if (process.env.TB_CDP_STRICT === "1") throw e;
+      console.error(`thinbrowser: could not attach to ${CDP} (${e?.message ?? e}).`);
+      console.error(`thinbrowser: falling back to this tool's OWN browser profile — you are NOT on the owner's signed-in session, so anything needing a login will appear logged out. Start Chrome with --remote-debugging-port=${String(CDP).match(/(\d+)\s*$/)?.[1] ?? "9224"} to attach, or set TB_CDP_STRICT=1 to fail instead of falling back.`);
+      browser = null; ctx = null; attached = false;
+    }
+  }
+
+  if (attached) {
     // REUSE A BLANK TAB RATHER THAN ADDING ONE. Every fresh process attaches, and the old code
     // opened a page each time — driving one flow across a handful of script runs left a row of
     // empty tabs in someone's real browser, which is its own small rudeness.
