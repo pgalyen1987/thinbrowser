@@ -103,13 +103,11 @@ export async function session({ fresh = false } = {}) {
   }
 
   if (attached) {
-    // REUSE A BLANK TAB RATHER THAN ADDING ONE. Every fresh process attaches, and the old code
-    // opened a page each time — driving one flow across a handful of script runs left a row of
-    // empty tabs in someone's real browser, which is its own small rudeness.
-    //
-    // Only a blank tab qualifies. Anything with a URL is work in progress, possibly theirs, and
-    // the promise this feature makes is that it never navigates one of those. A page sitting on
-    // about:blank has nothing to lose.
+    // ALWAYS A NEW TAB, never a blank one that is already there. Reusing blank tabs kept the
+    // owner's Chrome free of the empty tabs that untidy processes leave behind, but every process
+    // that opens a tab holds a blank one for a moment before its first goto. On 2026-09-30 an
+    // overnight block took the main session's new Gmail tab in that moment, and from then on drove
+    // it as its own. A leftover empty tab is a small rudeness; driving someone's live tab is not.
     page = await ownPage();
     watch(page);
     // Follow a tab OUR page opened (a receipt, a checkout) and no other. In a real browser new tabs
@@ -118,9 +116,10 @@ export async function session({ fresh = false } = {}) {
     // session and an overnight block, both attached on 2026-09-29, kept taking each other's tab.
     ctx.on("page", async (q) => {
       // `page` is null after we shut our last tab, and a tab the person opens has no opener either:
-      // null === null would adopt it.
+      // null === null would adopt it. And `page` can be one of theirs, reached with `tabs to` to
+      // read it: a tab THAT opens (a compose window, a sign-in popup) is theirs as well.
       const from = await q.opener().catch(() => null);
-      if (!from || from !== page) return;
+      if (!from || from !== page || !own.has(from)) return;
       own.add(q); page = q; watch(q);
     });
     return page;
@@ -155,15 +154,14 @@ function push(log, kind, entry) {
 }
 
 /**
- * A tab of ours to drive in someone's real browser: the newest one we still have, else a blank tab
- * nobody is using, else a new one. Never the first live tab — in a real Chrome that is theirs, and
- * on 2026-09-30 shutting our only tab left the owner's Chrome Web Store tab as the one being driven.
+ * A tab of ours to drive in someone's real browser: the newest one we still have, else a new one.
+ * Never a tab we did not open. The first live tab is theirs (on 2026-09-30 shutting our only tab left
+ * the owner's Chrome Web Store tab as the one being driven), and so, possibly, is a blank one: it may
+ * be another agent's, opened a moment ago and about to be navigated.
  */
 async function ownPage() {
   const all = ctx.pages().filter((q) => !q.isClosed());
-  const q = all.filter((x) => own.has(x)).pop()
-    || all.find((x) => /^about:blank$/.test(x.url()))
-    || (await ctx.newPage());
+  const q = all.filter((x) => own.has(x)).pop() || (await ctx.newPage());
   own.add(q);
   return q;
 }
@@ -329,7 +327,7 @@ export async function tabs({ to, shut } = {}) {
     lastSnap = null; // a different page is a different baseline; the next reply is a full snapshot
     await page.bringToFront().catch(() => {});
     const theirs = attached && !own.has(page)
-      ? "this tab is not ours: open() will navigate it, but close() will leave it open.\n" : "";
+      ? "this tab is not ours: open() will navigate it, but close() will leave it open, and tabs it opens are not followed.\n" : "";
     // Coming to the front usually wakes a frozen tab. If it still says nothing, a snapshot would
     // only sit until the call ceiling, so say so now. (Not "open a URL here": it may be their tab.)
     if ((await answers(page, 5000)) === null)

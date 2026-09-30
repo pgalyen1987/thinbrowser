@@ -13,8 +13,16 @@ browser on 2026-09-29/30:
   live tab. In a real Chrome both are the person's, so the next `open()` navigated their tab and
   `close()` shut it. Seen live: shutting an itch tab left the owner's Chrome Web Store tab marked `*`.
   thinbrowser now remembers the tabs it opened (and popups they opened). It falls back only to one
-  of those, a blank tab, or a new one. After shutting its last tab it drives nothing and says so,
-  and listing tabs no longer opens one.
+  of those or a new one. After shutting its last tab it drives nothing and says so, and listing
+  tabs no longer opens one.
+- **A blank tab was taken as "nobody's".** With no tab of its own, a session reused any tab on
+  `about:blank`, but every agent that opens a tab holds a blank one for a moment before its first
+  navigation. Seen live: an overnight block took the main session's new Gmail tab in that moment,
+  both navigated it, and the block then drove it as its own. A session now always opens its own
+  tab. The cost is that a process that exits without `close()` can leave an empty tab behind.
+- **A tab opened by one of theirs was followed** when `tabs to` had switched to their tab to read
+  it, so a compose window or sign-in popup became ours to navigate and close. Only tabs opened by
+  our own tabs are followed now.
 - **`close()` shut whatever tab was current**, including one of theirs reached with `tabs to`. It
   now closes only our own tabs, and switching to someone else's tab says it is not ours.
 - **A tab someone opened while we had none was adopted as our popup** (no opener on either side

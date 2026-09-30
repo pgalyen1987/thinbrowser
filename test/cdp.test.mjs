@@ -144,24 +144,28 @@ test("a dead endpoint fails in words a caller can act on", async (t) => {
   assert.match(err, /9499|ECONNREFUSED|connect/i);
 });
 
-test("a blank tab left by an earlier process is reused, not added to", async (t) => {
+test("a blank tab another process just opened is never taken", async (t) => {
   if (skip) return t.skip("no Chromium available");
-  // The litter came from processes that EXIT WITHOUT CLOSING — each one attached, opened a tab
-  // and went away, so driving one flow across several script runs left a row of empty tabs in a
-  // real person's browser. (A clean close() removes its own tab, so there is nothing to reuse
-  // after one, and opening a fresh tab then is correct.)
+  // Measured in the owner's Chrome on 2026-09-30 07:25: the main session opened a tab for a Gmail
+  // search, and in the moment before its goto that tab was still about:blank. An overnight block's
+  // first open() took it as a blank tab "nobody is using", both navigated it, and from then on the
+  // block drove the Gmail tab and its close() would have shut it. Every process that opens a tab
+  // holds a blank one for a moment, so blank says nothing about whose a tab is.
   await ab.close();
   const view = await chromium.connectOverCDP(`http://127.0.0.1:${PORT}`);
-  const ctx = view.contexts()[0];
-  const leftover = await ctx.newPage();          // stands in for a process that exited untidily
-  const before = ctx.pages().length;
-  await ab.open(fixture);                        // the next process attaches
-  const after = ctx.pages().length;
-  assert.equal(after, before, `tab count went ${before} -> ${after}; the blank tab was not reused`);
-  assert.ok(leftover.url().includes("form.html"), "reused a tab but did not navigate it");
-  // And the guarantee that matters is untouched.
-  assert.match(theirPage.url(), /form\.html$/, "their own tab was navigated");
-  await view.close();
+  const theirNew = await view.contexts()[0].newPage(); // another agent, between newPage() and its goto
+  try {
+    await ab.open(fixture + "?ours");
+    assert.equal(theirNew.url(), "about:blank", `our open() took their new tab and navigated it to ${theirNew.url()}`);
+    assert.match(await ab.js("location.search"), /ours/);
+    assert.doesNotMatch(await ab.tabs(), /^\d+ \* .* — about:blank$/m, "their blank tab is marked as ours");
+    await ab.close();
+    await new Promise((r) => setTimeout(r, 300));       // let a close event land, if there was one
+    assert.equal(theirNew.isClosed(), false, "close() shut their new tab");
+  } finally {
+    await theirNew.close().catch(() => {});
+    await view.close().catch(() => {});
+  }
 });
 
 test("shutting our tab never hands us one of theirs", async (t) => {
@@ -225,4 +229,28 @@ test("close leaves a tab of theirs open even after we switched to it", async (t)
     await view.close().catch(() => {});
   }
   assert.match(switched, /not ours/, `switching to their tab gave no warning:\n${switched.slice(0, 200)}`);
+});
+
+test("a tab opened from one of theirs is not adopted, even while we are looking at it", async (t) => {
+  if (skip) return t.skip("no Chromium available");
+  // `tabs to` lets us read their tab. A tab that theirs then opens (a compose window, a sign-in
+  // popup) is theirs too, and following it meant our next open() navigated it and close() shut it.
+  await ab.open(fixture + "?mine");
+  const row = (await ab.tabs()).split("\n").find((l) => /form\.html$/.test(l));
+  assert.ok(row, "their tab is not in the list");
+  await ab.tabs({ to: row.match(/^\d+/)[0] });
+  const [popup] = await Promise.all([
+    theirPage.waitForEvent("popup"),
+    theirPage.evaluate(() => { window.open(location.href.replace("form.html", "links.html") + "?theirs"); }),
+  ]);
+  await new Promise((r) => setTimeout(r, 500));        // let the new-tab event land
+  try {
+    const list = await ab.tabs();
+    assert.doesNotMatch(list, /^\d+ \* .*\?theirs$/m, `a tab their tab opened became the one being driven:\n${list}`);
+    await ab.close();
+    await new Promise((r) => setTimeout(r, 300));      // let a close event land, if there was one
+    assert.equal(popup.isClosed(), false, "close() shut a tab their tab opened");
+  } finally {
+    await popup.close().catch(() => {});
+  }
 });
