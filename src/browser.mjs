@@ -40,6 +40,10 @@ const downloaded = [];
 let ctx = null;
 let browser = null; // only in ephemeral mode, where the context doesn't own the browser
 let page = null;
+// The tabs this process opened, and popups they opened. Attached to someone's real Chrome, these
+// are the only tabs we may fall back to when ours goes, and the only ones close() may shut.
+const own = new WeakSet();
+const watched = new WeakSet();
 let inflight = 0;
 let lastReq = 0;
 let reqCount = 0; // monotonic: settle uses it to tell whether the page has fetched for itself yet
@@ -63,8 +67,8 @@ export async function session({ fresh = false } = {}) {
     // Check the handle is alive, reuse a live tab if there is one, and only rebuild if not.
     try {
       if (page && !page.isClosed()) return page;
-      const live = ctx.pages().find((q) => !q.isClosed());
-      page = live || (await ctx.newPage());
+      if (attached) page = await ownPage();
+      else page = ctx.pages().find((q) => !q.isClosed()) || (await ctx.newPage());
       watch(page);
       return page;
     } catch {
@@ -106,16 +110,18 @@ export async function session({ fresh = false } = {}) {
     // Only a blank tab qualifies. Anything with a URL is work in progress, possibly theirs, and
     // the promise this feature makes is that it never navigates one of those. A page sitting on
     // about:blank has nothing to lose.
-    const spare = ctx.pages().find((q) => !q.isClosed() && /^about:blank$/.test(q.url()));
-    page = spare || (await ctx.newPage());
+    page = await ownPage();
     watch(page);
     // Follow a tab OUR page opened (a receipt, a checkout) and no other. In a real browser new tabs
     // also come from the person and from every other agent attached to the same Chrome, and adopting
     // one meant the next open() navigated a tab that was not ours and close() shut it. The main
     // session and an overnight block, both attached on 2026-09-29, kept taking each other's tab.
     ctx.on("page", async (q) => {
-      if ((await q.opener().catch(() => null)) !== page) return;
-      page = q; watch(q);
+      // `page` is null after we shut our last tab, and a tab the person opens has no opener either:
+      // null === null would adopt it.
+      const from = await q.opener().catch(() => null);
+      if (!from || from !== page) return;
+      own.add(q); page = q; watch(q);
     });
     return page;
   }
@@ -148,7 +154,24 @@ function push(log, kind, entry) {
   if (log.length > LOG_CAP[kind]) log.splice(0, log.length - LOG_CAP[kind]);
 }
 
+/**
+ * A tab of ours to drive in someone's real browser: the newest one we still have, else a blank tab
+ * nobody is using, else a new one. Never the first live tab — in a real Chrome that is theirs, and
+ * on 2026-09-30 shutting our only tab left the owner's Chrome Web Store tab as the one being driven.
+ */
+async function ownPage() {
+  const all = ctx.pages().filter((q) => !q.isClosed());
+  const q = all.filter((x) => own.has(x)).pop()
+    || all.find((x) => /^about:blank$/.test(x.url()))
+    || (await ctx.newPage());
+  own.add(q);
+  return q;
+}
+
 function watch(p) {
+  // Once per page: switching back to a tab re-listened, and every dialog was then answered twice.
+  if (watched.has(p)) return;
+  watched.add(p);
   p.on("download", async (d) => {
     try {
       await mkdir(DOWNLOAD_DIR, { recursive: true });
@@ -260,7 +283,9 @@ function fromBrowser(q) {
  * `to` switches by index or by a substring of the title or URL; `shut` closes one.
  */
 export async function tabs({ to, shut } = {}) {
-  const p = await session();
+  // Listing must not open a tab: after we shut our last one, attached mode drives nothing until the
+  // next call that needs a page.
+  if (!(attached && ctx && !page)) await session();
   const all = ctx.pages().filter((q) => !q.isClosed());
   const describe = async (q, i) => {
     const title = await answers(q);
@@ -286,9 +311,14 @@ export async function tabs({ to, shut } = {}) {
     const wasCurrent = target === page;
     await target.close().catch(() => {});
     const left = ctx.pages().filter((q) => !q.isClosed());
-    if (wasCurrent) { page = left[left.length - 1]; watch(page); lastSnap = null; }
+    if (wasCurrent) {
+      page = attached ? left.filter((q) => own.has(q)).pop() || null : left[left.length - 1];
+      if (page) watch(page);
+      lastSnap = null;
+    }
     return `closed it; ${left.length} tab${left.length === 1 ? "" : "s"} left\n` +
-      (await Promise.all(left.map(describe))).join("\n");
+      (await Promise.all(left.map(describe))).join("\n") +
+      (page ? "" : "\n(none of these is ours, so none is being driven; the next open() starts a new tab)");
   }
 
   if (to !== undefined) {
@@ -298,11 +328,13 @@ export async function tabs({ to, shut } = {}) {
     watch(page);
     lastSnap = null; // a different page is a different baseline; the next reply is a full snapshot
     await page.bringToFront().catch(() => {});
+    const theirs = attached && !own.has(page)
+      ? "this tab is not ours: open() will navigate it, but close() will leave it open.\n" : "";
     // Coming to the front usually wakes a frozen tab. If it still says nothing, a snapshot would
     // only sit until the call ceiling, so say so now. (Not "open a URL here": it may be their tab.)
     if ((await answers(page, 5000)) === null)
-      return "switched to it, but the tab is not answering (frozen, discarded or busy). Try it again in a moment, or switch to another tab.";
-    return `switched to it\n\n` + (await snapshot());
+      return theirs + "switched to it, but the tab is not answering (frozen, discarded or busy). Try it again in a moment, or switch to another tab.";
+    return theirs + `switched to it\n\n` + (await snapshot());
   }
 
   // The current tab is marked, because "which one am I driving" is the question this usually answers.
@@ -453,9 +485,10 @@ export async function read({ chars = 3000, slice = 1, find = "" } = {}) {
 
 export async function close() {
   // ATTACHED MEANS BORROWED. Closing the context would shut the owner's browser and every tab in
-  // it, so only the page we opened goes, and the connection is dropped.
+  // it, so only the tabs we opened go, and the connection is dropped. The current tab is not
+  // necessarily ours: `tabs to` can switch to one of theirs, and close() used to shut it.
   if (attached) {
-    if (page && !page.isClosed()) await page.close().catch(() => {});
+    for (const q of ctx?.pages() ?? []) if (own.has(q) && !q.isClosed()) await q.close().catch(() => {});
     if (browser) await browser.close().catch(() => {}); // disconnects; does not kill the browser
     ctx = null; browser = null; page = null; attached = false;
     return;

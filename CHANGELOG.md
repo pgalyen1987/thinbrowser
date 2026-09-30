@@ -3,6 +3,28 @@
 Every entry says what was wrong, because that is the useful half. Numbers are from
 `npm run bench` on the day, against the snapshot Playwright's MCP server sends.
 
+## Unreleased
+
+Attached mode (`TB_CDP`) in someone's real Chrome, found while overnight agents shared the owner's
+browser on 2026-09-29/30:
+
+- **Losing our tab handed us one of theirs.** Shutting our own tab with `tabs shut` made the last
+  tab in the browser "the one being driven", and a tab closed from outside fell back to the first
+  live tab. In a real Chrome both are the person's, so the next `open()` navigated their tab and
+  `close()` shut it. Seen live: shutting an itch tab left the owner's Chrome Web Store tab marked `*`.
+  thinbrowser now remembers the tabs it opened (and popups they opened). It falls back only to one
+  of those, a blank tab, or a new one. After shutting its last tab it drives nothing and says so,
+  and listing tabs no longer opens one.
+- **`close()` shut whatever tab was current**, including one of theirs reached with `tabs to`. It
+  now closes only our own tabs, and switching to someone else's tab says it is not ours.
+- **A tab someone opened while we had none was adopted as our popup** (no opener on either side
+  compared equal). Found while writing the fix above, before it shipped.
+- **Switching back to a tab re-registered its listeners**, so every dialog on it was answered twice.
+- **A frozen background tab hung `tabs`** until the 120s call ceiling (twice in one night). Each
+  tab now gets 1.5s, and a silent one is named from Chrome's own record and marked "not responding".
+- **Every attached connection adopted every new tab in the browser**, so another agent's (or the
+  person's) new tab became ours. Only popups from our own page are followed now.
+
 ## 0.7.3
 
 - **A control whose accessible name pointed at a missing or empty node came back nameless.**

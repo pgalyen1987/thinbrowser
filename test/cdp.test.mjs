@@ -163,3 +163,66 @@ test("a blank tab left by an earlier process is reused, not added to", async (t)
   assert.match(theirPage.url(), /form\.html$/, "their own tab was navigated");
   await view.close();
 });
+
+test("shutting our tab never hands us one of theirs", async (t) => {
+  if (skip) return t.skip("no Chromium available");
+  // Measured in the owner's Chrome on 2026-09-30: an overnight block shut its own itch tab and the
+  // list came back with the owner's Chrome Web Store tab marked "*". The next open() would have
+  // navigated it and close() would have shut it.
+  await ab.open(fixture + "?mine");
+  const list = await ab.tabs({ shut: "?mine" });
+  assert.doesNotMatch(list, /^\d+ \* .*form\.html$/m, `their tab became the one being driven:\n${list}`);
+  // With no tab of ours, a tab someone opens now has no opener, and neither do we: it must not be
+  // mistaken for a popup of ours.
+  const view = await chromium.connectOverCDP(`http://127.0.0.1:${PORT}`);
+  const another = await view.contexts()[0].newPage();
+  await another.goto("data:text/html,<title>Another agent</title><p>mid-task</p>");
+  await new Promise((r) => setTimeout(r, 500));        // let the new-tab event land
+  try {
+    await ab.open(fixture + "?next");
+    assert.match(theirPage.url(), /form\.html$/, `our open() navigated their tab to ${theirPage.url()}`);
+    assert.match(another.url(), /^data:text\/html/, `our open() navigated another agent's new tab to ${another.url()}`);
+    assert.match(await ab.js("location.search"), /next/);
+  } finally {
+    await another.close().catch(() => {});
+    await view.close().catch(() => {});
+  }
+});
+
+test("a tab of ours closed by someone else is replaced by a new one of ours", async (t) => {
+  if (skip) return t.skip("no Chromium available");
+  // The person (or the site) can close our tab too. The old fallback took the first live tab in
+  // the browser, which in a real Chrome is someone else's.
+  await ab.open(fixture + "?mine");
+  const view = await chromium.connectOverCDP(`http://127.0.0.1:${PORT}`);
+  try {
+    const ours = view.contexts()[0].pages().find((p) => p.url().includes("?mine"));
+    assert.ok(ours, "could not find our own tab to close");
+    await ours.close();
+  } finally {
+    await view.close().catch(() => {});
+  }
+  await new Promise((r) => setTimeout(r, 300));        // let the close event land
+  await ab.open(fixture + "?reopened");
+  assert.match(theirPage.url(), /form\.html$/, `our open() navigated their tab to ${theirPage.url()}`);
+  assert.match(await ab.js("location.search"), /reopened/);
+});
+
+test("close leaves a tab of theirs open even after we switched to it", async (t) => {
+  if (skip) return t.skip("no Chromium available");
+  // Switching to their tab (to read it) is allowed; closing the session must not take it with us.
+  await ab.open(fixture + "?mine");
+  const row = (await ab.tabs()).split("\n").find((l) => /form\.html$/.test(l));
+  assert.ok(row, "their tab is not in the list");
+  const switched = await ab.tabs({ to: row.match(/^\d+/)[0] });
+  await ab.close();
+  assert.equal(theirPage.isClosed(), false, "close() shut their tab");
+  const view = await chromium.connectOverCDP(`http://127.0.0.1:${PORT}`);
+  try {
+    const left = view.contexts()[0].pages().map((p) => p.url());
+    assert.ok(!left.some((u) => u.includes("?mine")), `close() left our own tab behind: ${left.join(", ")}`);
+  } finally {
+    await view.close().catch(() => {});
+  }
+  assert.match(switched, /not ours/, `switching to their tab gave no warning:\n${switched.slice(0, 200)}`);
+});
