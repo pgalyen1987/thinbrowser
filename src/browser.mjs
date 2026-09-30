@@ -109,7 +109,14 @@ export async function session({ fresh = false } = {}) {
     const spare = ctx.pages().find((q) => !q.isClosed() && /^about:blank$/.test(q.url()));
     page = spare || (await ctx.newPage());
     watch(page);
-    ctx.on("page", (q) => { page = q; watch(q); });
+    // Follow a tab OUR page opened (a receipt, a checkout) and no other. In a real browser new tabs
+    // also come from the person and from every other agent attached to the same Chrome, and adopting
+    // one meant the next open() navigated a tab that was not ours and close() shut it. The main
+    // session and an overnight block, both attached on 2026-09-29, kept taking each other's tab.
+    ctx.on("page", async (q) => {
+      if ((await q.opener().catch(() => null)) !== page) return;
+      page = q; watch(q);
+    });
     return page;
   }
 
@@ -221,6 +228,30 @@ function watch(p) {
   }).catch(() => {});
 }
 
+// A tab's title comes from its renderer, and a renderer can stop answering: in someone's real
+// browser Chrome freezes and discards background tabs, and any page can spin. One such tab hung
+// the whole listing - a frozen Search Console tab in the owner's Chrome made every `tabs` call sit
+// until the 120s ceiling (twice, 2026-09-29) while open() worked fine. So each tab gets a short
+// window to answer, null means it did not, and one silent tab no longer holds up the rest.
+const TAB_ANSWER_MS = 1500;
+function answers(q, ms = TAB_ANSWER_MS) {
+  let timer;
+  const late = new Promise((r) => { timer = setTimeout(() => r(null), ms); });
+  return Promise.race([q.title().catch(() => ""), late]).finally(() => clearTimeout(timer));
+}
+
+// The browser process still knows a silent tab's title and address (it keeps them for the tab
+// strip), so ask it rather than list a nameless tab. Chromium only; elsewhere this is null.
+function fromBrowser(q) {
+  let timer;
+  const late = new Promise((r) => { timer = setTimeout(() => r(null), TAB_ANSWER_MS * 2); });
+  const ask = (async () => {
+    const s = await ctx.newCDPSession(q);
+    try { return (await s.send("Target.getTargetInfo")).targetInfo; } finally { s.detach().catch(() => {}); }
+  })().catch(() => null);
+  return Promise.race([ask, late]).finally(() => clearTimeout(timer));
+}
+
 /**
  * The open tabs, and switching between them.
  *
@@ -231,8 +262,16 @@ function watch(p) {
 export async function tabs({ to, shut } = {}) {
   const p = await session();
   const all = ctx.pages().filter((q) => !q.isClosed());
-  const describe = async (q, i) =>
-    `${i + 1}${q === page ? " *" : "  "} ${(await q.title().catch(() => "")) || "(untitled)"} — ${q.url()}`;
+  const describe = async (q, i) => {
+    const title = await answers(q);
+    let name = title || "(untitled)", url = q.url();
+    if (title === null) {
+      const info = await fromBrowser(q);
+      name = `${info?.title || "(untitled)"} [not responding: frozen, discarded or busy]`;
+      url = info?.url || url;
+    }
+    return `${i + 1}${q === page ? " *" : "  "} ${name} — ${url}`;
+  };
 
   const pick = (spec) => {
     if (typeof spec === "number" || /^\d+$/.test(String(spec))) return all[Number(spec) - 1];
@@ -259,6 +298,10 @@ export async function tabs({ to, shut } = {}) {
     watch(page);
     lastSnap = null; // a different page is a different baseline; the next reply is a full snapshot
     await page.bringToFront().catch(() => {});
+    // Coming to the front usually wakes a frozen tab. If it still says nothing, a snapshot would
+    // only sit until the call ceiling, so say so now. (Not "open a URL here": it may be their tab.)
+    if ((await answers(page, 5000)) === null)
+      return "switched to it, but the tab is not answering (frozen, discarded or busy). Try it again in a moment, or switch to another tab.";
     return `switched to it\n\n` + (await snapshot());
   }
 

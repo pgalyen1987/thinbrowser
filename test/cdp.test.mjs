@@ -71,6 +71,57 @@ test("opens its OWN page and never navigates the one that was already there", as
   assert.match(theirPage.url(), /form\.html$/);
 });
 
+test("one tab that has stopped answering does not hang the tab list", async (t) => {
+  if (skip) return t.skip("no Chromium available");
+  // In the owner's real Chrome a background tab (Search Console) was frozen: the browser still
+  // showed its title, but its renderer never answered, and `tabs` waited on it until the 120s
+  // call ceiling - twice in one night. A renderer spinning forever is the same silence.
+  const stuck = await theirBrowser.newPage();
+  await stuck.goto("data:text/html,<title>Stuck tab</title><p>spinning</p>");
+  // Our connection has to have picked the tab up first (under load it can lag), or the tab is
+  // simply not listed and the test proves nothing.
+  for (let i = 0; i < 50 && !/Stuck tab/.test(await ab.tabs()); i++) await new Promise((r) => setTimeout(r, 100));
+  await stuck.evaluate(() => { setTimeout(() => { for (;;) {} }, 0); });
+  try {
+    let timer;
+    const list = await Promise.race([
+      ab.tabs(),
+      new Promise((r) => { timer = setTimeout(() => r("TIMED OUT"), 15000); }),
+    ]).finally(() => clearTimeout(timer));
+    assert.notEqual(list, "TIMED OUT", "tabs() hung on a tab that does not answer");
+    assert.match(list, /form\.html/, "the tabs that do answer are missing");
+    // Named from the browser's own record, so a caller can tell which tab it is.
+    assert.match(list, /Stuck tab \[not responding[^\]]*\] — data:text\/html/);
+  } finally {
+    await stuck.close().catch(() => {});
+  }
+});
+
+test("a tab someone else opens is left alone; a popup from our own page is followed", async (t) => {
+  if (skip) return t.skip("no Chromium available");
+  // Every connection to a Chrome hears about every new tab. Adopting them all meant a second agent
+  // (or the person) opening a tab swung us onto it, and our next open() navigated THEIR tab.
+  await ab.open(fixture);
+  const view = await chromium.connectOverCDP(`http://127.0.0.1:${PORT}`);
+  const theirs = await view.contexts()[0].newPage();   // another process attached to the same Chrome
+  await theirs.goto("data:text/html,<title>Another agent</title><p>mid-task</p>");
+  await new Promise((r) => setTimeout(r, 500));        // let the new-tab event land
+  try {
+    await ab.open(fixture + "?ours");
+    assert.match(theirs.url(), /^data:text\/html/, `our open() navigated their tab to ${theirs.url()}`);
+    assert.match(await ab.js("location.search"), /ours/);
+
+    // The half that must keep working: a tab our page opens is ours to follow.
+    await ab.js("(window.open(location.href.replace('form.html', 'links.html')), 'opened')");
+    await new Promise((r) => setTimeout(r, 500));
+    assert.match(await ab.tabs(), /^\d+ \* .*links\.html/m, "a popup from our own page was not followed");
+    await ab.tabs({ shut: "links.html" });
+  } finally {
+    await theirs.close().catch(() => {});
+    await view.close().catch(() => {});
+  }
+});
+
 test("close DETACHES, leaving their browser and their tab alive", async (t) => {
   if (skip) return t.skip("no Chromium available");
   await ab.close();
