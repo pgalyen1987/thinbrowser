@@ -37,8 +37,18 @@ function staleness() {
 
 const server = new McpServer({ name: "thinbrowser", version: LOADED ?? "0.0.0" });
 const text = (s) => ({ content: [{ type: "text", text: String(s) }] });
+// Every call gets a ceiling. On 2026-09-29 one call hung with no response and ate a 50-minute
+// unattended block; an error the caller can act on beats silence. TB_CALL_TIMEOUT (seconds) overrides.
+const CALL_TIMEOUT_MS = (Number(process.env.TB_CALL_TIMEOUT) || 120) * 1000;
+const withCeiling = (p) => {
+  let timer;
+  const ceiling = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`no response after ${CALL_TIMEOUT_MS / 1000}s - the page may be stuck; check tabs, or open the URL again`)), CALL_TIMEOUT_MS);
+  });
+  return Promise.race([p, ceiling]).finally(() => clearTimeout(timer));
+};
 const safe = (fn) => async (args) => {
-  try { return text(staleness() + (await fn(args || {}))); } catch (e) { return { ...text(`error: ${String(e.message || e).split("\n")[0]}`), isError: true }; }
+  try { return text(staleness() + (await withCeiling(Promise.resolve().then(() => fn(args || {}))))); } catch (e) { return { ...text(`error: ${String(e.message || e).split("\n")[0]}`), isError: true }; }
 };
 const target = z.string().describe('A ref from a snapshot ("e12") or a description: \'button "Next"\', \'link Pricing\', a field label, or visible text');
 
