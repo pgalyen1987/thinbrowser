@@ -82,7 +82,7 @@ Source tells you what a page might do. The network log tells you what it did.
 
 ## How it compares, including where it loses
 
-Against **vercel-labs/agent-browser** (the closest tool, 43k stars) it is ~**28x smaller** across five live pages and completes **10/10** of the same agent tasks to its 9/10 — the compaction costs no ability to act. The task benchmark is `bench/tasks.mjs` (a dropped element scores as a miss on either tool, so it is honest).
+Against **vercel-labs/agent-browser** (the closest tool, 43k stars) it is about **25x smaller** across five live pages (22.5x and 27.7x on the two runs of 2026-10-04, against its 0.38.2) and completes **10/10** of the same agent tasks to its 9/10, so the compaction costs no ability to act. It is not faster: those five pages took 8.6 s to its 6.3 s. The task benchmark is `bench/tasks.mjs` (a dropped element scores as a miss on either tool, so it is honest).
 
 Against Playwright's MCP server — the default an agent is handed — it is **43.5x smaller** across
 five live pages. That number is large because Playwright's format is verbose, not because this is

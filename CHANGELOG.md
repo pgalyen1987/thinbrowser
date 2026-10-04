@@ -3,7 +3,15 @@
 Every entry says what was wrong, because that is the useful half. Numbers are from
 `npm run bench` on the day, against the snapshot Playwright's MCP server sends.
 
-## Unreleased
+## 0.8.1 (2026-10-04)
+
+- **A hung page meant a hung agent.** On 2026-09-29 one call never answered and used up a whole
+  50-minute unattended run. Every tool call now has a ceiling (`TB_CALL_TIMEOUT` seconds, default
+  120) and returns an error the caller can act on. The browser operation itself is not cancelled.
+- **`TB_CDP` could not be left set.** Attaching threw whenever the Chrome it pointed at was not
+  running with its debug port open, so the variable had to be switched on and off by hand. A failed
+  attach now falls back to thinbrowser's own browser and says so on stderr; `TB_CDP_STRICT=1`
+  keeps the hard failure.
 
 Attached mode (`TB_CDP`) in someone's real Chrome, found while overnight agents shared the owner's
 browser on 2026-09-29/30:
@@ -32,6 +40,13 @@ browser on 2026-09-29/30:
   tab now gets 1.5s, and a silent one is named from Chrome's own record and marked "not responding".
 - **Every attached connection adopted every new tab in the browser**, so another agent's (or the
   person's) new tab became ours. Only popups from our own page are followed now.
+
+## 0.8.0 (2026-09-29)
+
+- New tools: `inspect` (an element's box, computed styles, and what covers it), `metrics`
+  (TTFB, FCP, LCP, CLS) and `request` (replay or edit an HTTP call with the live session).
+- The package metadata still carried the old name in places after the rename to thinbrowser.
+- This entry was missing until 0.8.1.
 
 ## 0.7.3
 
