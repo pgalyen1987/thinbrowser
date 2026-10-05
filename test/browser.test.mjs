@@ -9,6 +9,9 @@ import { pathToFileURL } from "node:url";
 const dir = mkdtempSync(join(tmpdir(), "ab-"));
 process.env.TB_EPHEMERAL = "1";
 process.env.TB_CREDS = join(dir, "creds.env");
+// Downloads go to a temp folder too. Without this every run wrote report.csv into the real
+// ~/.cache/thinbrowser/downloads, over whatever file of that name someone had downloaded there.
+process.env.TB_DOWNLOADS = join(dir, "downloads");
 writeFileSync(process.env.TB_CREDS, 'OTHER=1\nexport FAKE_API_KEY="sk-super-secret-9f8e"\n');
 const b = await import("../src/browser.mjs");
 const page = (name, q = "") => pathToFileURL(join(import.meta.dirname, "fixtures", name)).href + q;

@@ -32,6 +32,11 @@ export function collect({ limit = 60, find = "", scope = "", maxText = 400 } = {
     }
     return true;
   };
+  // Text typed by fill_secret into a contenteditable field is page text, so it can surface wherever
+  // page text does (the prose tail, an overlay's summary). Everything that quotes page text runs
+  // through this.
+  const secretTexts = [...document.querySelectorAll("[data-ab-secret]")].map((s) => (s.innerText || "").trim()).filter(Boolean);
+  const scrub = (t) => secretTexts.reduce((acc, v) => acc.split(v).join("(secret)"), String(t || ""));
   const byId = (id) => { const x = document.getElementById(id); return x ? x.innerText || x.textContent : ""; };
   const label = (el) => {
     const aria = clean(el.getAttribute("aria-label"));
@@ -47,13 +52,15 @@ export function collect({ limit = 60, find = "", scope = "", maxText = 400 } = {
     if (wrap && wrap !== el) {
       // a label wrapping its control also holds the control's own text (a select's options)
       const copy = wrap.cloneNode(true);
-      copy.querySelectorAll("select, textarea, input, button").forEach((c) => c.remove());
+      copy.querySelectorAll("select, textarea, input, button, [data-ab-secret]").forEach((c) => c.remove());
       const t = clean(copy.textContent);
       if (t) return t;
     }
     const tag = el.tagName.toLowerCase();
     if (tag === "input" && ["submit", "button", "reset"].includes(el.type)) return clean(el.value);
     if (tag === "img" || el.getAttribute("alt")) return clean(el.getAttribute("alt"));
+    // A contenteditable field fill_secret typed into: its own text is the secret, never its name.
+    if (el.dataset && el.dataset.abSecret) return clean(el.getAttribute("placeholder") || el.getAttribute("title") || el.getAttribute("name") || "") || "(secret)";
     const own = clean(el.innerText || el.textContent);
     if (own) return own;
     return clean(el.getAttribute("placeholder") || el.getAttribute("title") || el.getAttribute("name") || (el.querySelector("img[alt]") || {}).alt || "");
@@ -115,7 +122,14 @@ export function collect({ limit = 60, find = "", scope = "", maxText = 400 } = {
   window.__abN = window.__abN || 0;
   const ref = (el) => el.dataset.ab || (el.dataset.ab = "e" + ++window.__abN);
 
-  const root = scope ? (document.querySelector(`[data-ab="${scope}"]`) || document.querySelector(scope) || document.body) : document.body;
+  // A ref is looked up as a ref and anything else as CSS. Both used to go through one unescaped
+  // [data-ab="…"] lookup first, so a scope with quotes in it (form[name="login"]) threw "not a valid
+  // selector" before the CSS route was ever tried.
+  const scoped = () => {
+    if (/^e\d+$/.test(scope)) { const el = document.querySelector(`[data-ab="${scope}"]`); if (el) return el; }
+    try { return document.querySelector(scope); } catch { throw new Error(`scope ${JSON.stringify(scope)} is neither a ref like e12 nor a valid CSS selector`); }
+  };
+  const root = scope ? (scoped() || document.body) : document.body;
   const container = (el) => el.closest('[role="dialog"], [aria-modal="true"], dialog[open], form, [role="form"]');
   const containerName = (c) => {
     const tag = c.tagName.toLowerCase();
@@ -186,7 +200,7 @@ export function collect({ limit = 60, find = "", scope = "", maxText = 400 } = {
     if (cs.position !== "fixed" && cs.position !== "sticky") return false;
     const r = el.getBoundingClientRect();
     return visible(el) && r.width * r.height > innerWidth * innerHeight * 0.25 && !el.closest("header, nav") && !el.dataset.abHidden;
-  }).slice(0, 2).map((el) => `overlay: "${clean(el.innerText, 80)}" covers ${Math.round((el.getBoundingClientRect().width * el.getBoundingClientRect().height * 100) / (innerWidth * innerHeight))}% of the screen`);
+  }).slice(0, 2).map((el) => `overlay: "${clean(scrub(el.innerText), 80)}" covers ${Math.round((el.getBoundingClientRect().width * el.getBoundingClientRect().height * 100) / (innerWidth * innerHeight))}% of the screen`);
 
   const main = document.querySelector("main, [role=main], article") || document.body;
   // THE PROSE TAIL IS FOR ORIENTATION, and a page that already gives up a heading structure is
@@ -194,7 +208,7 @@ export function collect({ limit = 60, find = "", scope = "", maxText = 400 } = {
   // prose saying much the same thing, at 13.9% of the payload. Pages with real headings get a
   // shorter tail; pages without one keep the full allowance, because there it is all they have.
   const headingCount = lines.filter((l) => typeof l === "string" && l.startsWith("#")).length;
-  const text = clean(main.innerText, headingCount >= 4 ? Math.round(maxText * 0.4) : maxText);
+  const text = clean(scrub(main.innerText), headingCount >= 4 ? Math.round(maxText * 0.4) : maxText);
   const pw = [...document.querySelectorAll('input[type="password"]')].some(visible);
   const signInWords = /\b(sign ?in|log ?in|login)\b/i;
   const h1 = document.querySelector("h1");
@@ -249,7 +263,7 @@ export function render(s, { withText = true } = {}) {
     head.push(
       `blocked: this is ${s.challenge.kind}${s.challenge.vendor ? ` (${s.challenge.vendor})` : ""}, not the page you asked for. ` +
         `The elements below belong to the challenge. Use a browser you are already signed in to ` +
-        `(cli/attach.mjs), or the site's API.`,
+        `(TB_CDP), or the site's API.`,
     );
   head.push(...s.overlays);
   const more = s.hidden ? [`… ${s.hidden} more interactive elements not shown (narrow with find: or scope:)`] : [];

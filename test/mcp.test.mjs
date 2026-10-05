@@ -75,3 +75,26 @@ test("the plugin manifests match the package they ship", () => {
   const advertised = Number((plugin.description.match(/(\d+)x less page/) || [])[1]);
   assert.equal(advertised, Math.round(claimed), `the listing advertises ${advertised}x but the README measures ${claimed}x`);
 });
+
+// A tool whose job is to wait has to be allowed to finish waiting. The flat call ceiling cut every
+// default `solve` (180s for a person to clear a challenge) off at 120s with "the page may be stuck"
+// while the window was still open in front of them; `wait` and `downloads` had the same cap on the
+// seconds they were asked for. Shrunk here with TB_CALL_TIMEOUT so the test takes seconds.
+test("a tool that waits gets the seconds it was asked for, not the call ceiling", async () => {
+  const transport = new StdioClientTransport({ command: process.execPath, args: [join(import.meta.dirname, "../src/server.mjs")], env: { ...process.env, TB_EPHEMERAL: "1", TB_CALL_TIMEOUT: "6" } });
+  const client = new Client({ name: "test", version: "0" });
+  await client.connect(transport);
+  try {
+    const url = pathToFileURL(join(import.meta.dirname, "fixtures/slow.html")).href;
+    await client.callTool({ name: "open", arguments: { url } });
+    const t0 = Date.now();
+    const r = await client.callTool({ name: "wait", arguments: { target: "Download report", seconds: 10 } }, undefined, { timeout: 60000 });
+    const said = r.content[0].text;
+    assert.doesNotMatch(said, /no response after/, "the ceiling cut the wait short");
+    assert.match(said, /absent: the page is idle/);
+    assert.ok(Date.now() - t0 >= 9000, `answered after ${Date.now() - t0}ms, before the 10s it was given`);
+  } finally {
+    await client.callTool({ name: "close", arguments: {} }).catch(() => {});
+    await client.close();
+  }
+});

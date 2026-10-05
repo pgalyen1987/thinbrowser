@@ -2,7 +2,7 @@
 // browser state persists between runs. Actions: {"open":url} {"snap":{}} {"click":ref|desc}
 // {"fill":{target,value,submit}} {"js":"expr"} {"shot":"path"} {"find":"text"}
 process.env.TB_CDP = "9224";
-const ab = await import("/home/me/thinbrowser/src/browser.mjs");
+const ab = await import("./src/browser.mjs"); // relative: a rename once rewrote the absolute path to one that did not exist
 const actions = JSON.parse(process.argv[2] || "[]");
 for (const a of actions) {
   try {

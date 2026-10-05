@@ -40,15 +40,20 @@ const text = (s) => ({ content: [{ type: "text", text: String(s) }] });
 // Every call gets a ceiling. On 2026-09-29 one call hung with no response and ate a 50-minute
 // unattended block; an error the caller can act on beats silence. TB_CALL_TIMEOUT (seconds) overrides.
 const CALL_TIMEOUT_MS = (Number(process.env.TB_CALL_TIMEOUT) || 120) * 1000;
-const withCeiling = (p) => {
+// A TOOL WHOSE JOB IS TO WAIT GETS ITS WAIT ON TOP. solve gives a person 180s by default to clear a
+// challenge, and the flat 120s ceiling cut every default solve off with "the page may be stuck"
+// while the window was still open in front of them (measured 2026-10-05). wait and downloads take
+// a seconds argument too, so any of the three may run as long as it was asked to, plus a margin.
+const withCeiling = (p, ms = CALL_TIMEOUT_MS) => {
   let timer;
   const ceiling = new Promise((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`no response after ${CALL_TIMEOUT_MS / 1000}s - the page may be stuck; check tabs, or open the URL again`)), CALL_TIMEOUT_MS);
+    timer = setTimeout(() => reject(new Error(`no response after ${Math.round(ms / 1000)}s - the page may be stuck; check tabs, or open the URL again`)), ms);
   });
   return Promise.race([p, ceiling]).finally(() => clearTimeout(timer));
 };
-const safe = (fn) => async (args) => {
-  try { return text(staleness() + (await withCeiling(Promise.resolve().then(() => fn(args || {}))))); } catch (e) { return { ...text(`error: ${String(e.message || e).split("\n")[0]}`), isError: true }; }
+const waitsFor = (seconds) => Math.max(CALL_TIMEOUT_MS, (Number(seconds) || 0) * 1000 + 60000);
+const safe = (fn, ceiling = () => CALL_TIMEOUT_MS) => async (args) => {
+  try { return text(staleness() + (await withCeiling(Promise.resolve().then(() => fn(args || {})), ceiling(args || {})))); } catch (e) { return { ...text(`error: ${String(e.message || e).split("\n")[0]}`), isError: true }; }
 };
 const target = z.string().describe('A ref from a snapshot ("e12") or a description: \'button "Next"\', \'link Pricing\', a field label, or visible text');
 
@@ -81,7 +86,7 @@ server.registerTool("fill", {
 }, safe(({ target: t, value, submit, fields }) => b.fill(t, value, { submit, fields })));
 
 server.registerTool("fill_secret", {
-  description: "Type a credential into a field by its NAME in ~/.config/rebel-studios/creds.env (e.g. STRIPE_SECRET_KEY). The value never appears in this conversation; later snapshots show the field as (secret).",
+  description: "Type a credential into a field by its NAME in the credentials file (TB_CREDS; default ~/.config/rebel-studios/creds.env), e.g. STRIPE_SECRET_KEY. The value never appears in this conversation: snapshots and inspect show the field as (secret), and screenshots mask it.",
   inputSchema: { target, key: z.string() },
 }, safe(({ target: t, key }) => b.fillSecret(t, key)));
 
@@ -103,7 +108,7 @@ server.registerTool("press", {
 server.registerTool("wait", {
   description: "Wait for an element or text to appear (or with gone, to disappear). If it times out, says whether the page is still loading or has gone idle without it, so absent and slow are never confused.",
   inputSchema: { target, gone: z.boolean().optional(), seconds: z.number().optional() },
-}, safe(({ target: t, gone, seconds }) => b.wait(t, { gone, timeout: (seconds || 10) * 1000 })));
+}, safe(({ target: t, gone, seconds }) => b.wait(t, { gone, timeout: (seconds || 10) * 1000 }), ({ seconds }) => waitsFor(seconds)));
 
 server.registerTool("next", {
   description: "Press the page's forward button (Next, Continue, Submit, Done...), preferring one inside a form or dialog. For wizards. Lists the page's buttons if there is none.",
@@ -122,8 +127,9 @@ server.registerTool("screenshot", {
   inputSchema: { path: z.string().optional(), full: z.boolean().optional() },
 }, async ({ path, full } = {}) => {
   try {
-    const r = await b.screenshot(path, { full });
-    return { content: [{ type: "image", data: r.image, mimeType: r.mime }, { type: "text", text: r.note }] };
+    // The ceiling every other tool has; this one was written by hand and had been left out of it.
+    const r = await withCeiling(b.screenshot(path, { full }));
+    return { content: [{ type: "image", data: r.image, mimeType: r.mime }, { type: "text", text: staleness() + r.note }] };
   } catch (e) {
     return { ...text(`error: ${String(e.message || e).split("\n")[0]}`), isError: true };
   }
@@ -157,7 +163,7 @@ server.registerTool("request", {
 server.registerTool("solve", {
   description: "A bot wall is blocking the page: reopen it in a VISIBLE window so the person at the keyboard can clear the challenge themselves, then carry on. The profile is persistent, so later runs go straight through. This does not defeat or spoof anything — it asks the human who is already there.",
   inputSchema: { seconds: z.number().optional().describe("how long to wait for them (default 180)") },
-}, safe((o) => b.solve(o || {})));
+}, safe((o) => b.solve(o || {}), ({ seconds }) => waitsFor(seconds ?? 180)));
 
 server.registerTool("tabs", {
   description: "List the open tabs, or switch to one with `to` (an index, or a substring of its URL), or close one with `shut`. A link that opens a tab is followed; this is how you get back.",
@@ -167,7 +173,7 @@ server.registerTool("tabs", {
 server.registerTool("downloads", {
   description: "Files the page has downloaded this session, saved to disk with their paths. A download is discarded by the browser unless something asks for it, so without this a click on Export appears to do nothing. waitSeconds waits for one to arrive, since a download lands after the click returns.",
   inputSchema: { waitSeconds: z.number().optional() },
-}, safe((o) => b.downloads(o || {})));
+}, safe((o) => b.downloads(o || {}), ({ waitSeconds }) => waitsFor(waitSeconds)));
 
 server.registerTool("read", {
   description: "The page as prose, with the navigation and furniture stripped: for when the answer is in the writing rather than the controls. Long pages come in slices; `find` jumps to the slice containing a phrase. Use snapshot when you need to act on the page, this when you need to read it.",

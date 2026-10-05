@@ -19,10 +19,15 @@
 //   node cli/attach.mjs shot <url> <out.png>      screenshot it
 import { chromium } from "playwright";
 
-const PORT = process.env.TB_CDP_PORT || 9224;
+// Which browser to attach to. TB_CDP_PORT first (this script's own variable, which existing
+// commands set), then TB_CDP as the server reads it (a port or a full URL), then 9224. The README
+// says this script does what TB_CDP does, but it used to ignore TB_CDP entirely, so TB_CDP=9333
+// still attached to whatever answered on 9224: a different browser, signed in as someone else.
+const SPEC = process.env.TB_CDP_PORT || process.env.TB_CDP || "9224";
+const ENDPOINT = /^\d+$/.test(SPEC) ? `http://127.0.0.1:${SPEC}` : SPEC;
 
 export async function attach() {
-  const browser = await chromium.connectOverCDP(`http://127.0.0.1:${PORT}`);
+  const browser = await chromium.connectOverCDP(ENDPOINT);
   const ctx = browser.contexts()[0];
   if (!ctx) throw new Error("no browser context on the CDP endpoint");
   return { browser, ctx };

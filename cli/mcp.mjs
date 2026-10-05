@@ -26,7 +26,8 @@ const say = (s) => process.stderr.write(`thinbrowser: ${s}\n`);
 const needed = ["@modelcontextprotocol/sdk/server/mcp.js", "playwright"];
 const missing = [];
 for (const spec of needed) {
-  try { await import.meta.resolve(spec); } catch { missing.push(spec.split("/")[0].replace(/^(@[^/]+)$/, "$1")); }
+  // The package name, for the message: a scoped one is two segments ("@modelcontextprotocol/sdk").
+  try { await import.meta.resolve(spec); } catch { missing.push(spec.startsWith("@") ? spec.split("/").slice(0, 2).join("/") : spec.split("/")[0]); }
 }
 
 if (missing.length) {

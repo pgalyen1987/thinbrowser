@@ -1,0 +1,15 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Fill</title>
+<!-- A form with a field that will not take text, a native select, a button that raises no confirm and
+     one that does. -->
+<h1>Fill</h1>
+<form onsubmit="event.preventDefault(); document.getElementById('out').textContent = 'submitted ' + document.getElementById('name').value">
+  <label>Name <input id="name"></label>
+  <label>Locked <input id="locked" readonly></label>
+  <label>Plan <select id="plan"><option value="free">Free</option><option value="pro">Pro</option></select></label>
+  <button type="submit">Send</button>
+</form>
+<button type="button" id="save">Save</button>
+<button type="button" id="del" onclick="document.getElementById('out').textContent = confirm('Delete everything?') ? 'deleted' : 'kept'">Delete</button>
+<p id="out"></p>

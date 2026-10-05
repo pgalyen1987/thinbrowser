@@ -2,10 +2,11 @@
 // rather than throwing on the first surprise. Targets are refs from a snapshot ("e12") or a short
 // description: 'button "Next"', 'link Pricing', or plain text.
 import { chromium, firefox, webkit } from "playwright";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { writeFile, mkdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { collect, render } from "./snapshot.mjs";
 
 const PROFILE = process.env.TB_PROFILE || join(homedir(), ".cache/thinbrowser/profile");
@@ -21,6 +22,22 @@ const CHANNEL = process.env.TB_CHANNEL || null;
 const ENGINE_NAME = (process.env.TB_BROWSER || "chromium").toLowerCase();
 const ENGINE = ENGINES[ENGINE_NAME] || chromium;
 const CREDS = process.env.TB_CREDS || join(homedir(), ".config/rebel-studios/creds.env");
+// THE CREDENTIALS FILE IS THE ONE THING NO OTHER TOOL MAY HAND OVER. fill_secret types one value
+// without it entering the conversation; open(file://…) on the file put every value in it into the
+// snapshot's text in one call, and upload could post the whole file to any page. A page that asks
+// an agent to do either is the attack the secret tool exists to stop. Compared by real path, so a
+// symlink or a ../ spelling is the same file.
+function isCredsFile(p) {
+  try { return realpathSync(p) === realpathSync(CREDS); } catch { return false; }
+}
+// The same file reached another way (a click in a file:// directory listing, back, a tab switch):
+// checked where a page is described, so no route to it ends in a snapshot, a read or a picture.
+function showsCreds(p) {
+  const u = p.url();
+  if (!/^file:/i.test(u)) return false;
+  try { return isCredsFile(fileURLToPath(u)); } catch { return false; }
+}
+const CREDS_REFUSAL = "refused: this tab is showing the credentials file fill_secret reads, and describing it would put every value in it into this conversation. Use fill_secret with a key name instead.";
 // Downloads have to be accepted and given somewhere to go, or Playwright throws them away and a
 // click on "Export" looks like it did nothing.
 const DOWNLOAD_DIR = process.env.TB_DOWNLOADS || join(homedir(), ".cache/thinbrowser/downloads");
@@ -36,6 +53,7 @@ const CDP = process.env.TB_CDP ? (/^\d+$/.test(process.env.TB_CDP)
   ? `http://127.0.0.1:${process.env.TB_CDP}` : process.env.TB_CDP) : null;
 let attached = false; // when true, close() detaches and leaves the owner's browser running
 const downloaded = [];
+const claimed = new Set(); // download paths handed out, so two at once never share one
 
 let ctx = null;
 let browser = null; // only in ephemeral mode, where the context doesn't own the browser
@@ -173,8 +191,15 @@ function watch(p) {
   p.on("download", async (d) => {
     try {
       await mkdir(DOWNLOAD_DIR, { recursive: true });
-      const name = d.suggestedFilename() || `download-${Date.now()}`;
-      const to = join(DOWNLOAD_DIR, name);
+      const suggested = d.suggestedFilename() || `download-${Date.now()}`;
+      // NEVER OVER AN EARLIER FILE. Two exports both called report.csv used to land on one path:
+      // the second replaced the first on disk while `downloads` listed both (2026-10-05), and the
+      // folder outlives the session, so yesterday's file went the same way. Browsers number the
+      // newcomer; so does this. `claimed` covers two downloads finishing at the same moment.
+      let to = join(DOWNLOAD_DIR, suggested);
+      for (let i = 1; existsSync(to) || claimed.has(to); i++) to = join(DOWNLOAD_DIR, suggested.replace(/(\.[^.]+)?$/, ` (${i})$1`));
+      claimed.add(to);
+      const name = to.slice(DOWNLOAD_DIR.length + 1);
       await d.saveAs(to);
       const { size } = await import("node:fs").then((fs) => fs.promises.stat(to)).catch(() => ({ size: null }));
       downloaded.push({ name, path: to, bytes: size });
@@ -323,14 +348,20 @@ export async function tabs({ to, shut } = {}) {
     const target = pick(to);
     if (!target) return `no tab matches ${JSON.stringify(to)}\n` + (await Promise.all(all.map(describe))).join("\n");
     page = target;
-    watch(page);
+    watch(target);
     lastSnap = null; // a different page is a different baseline; the next reply is a full snapshot
-    await page.bringToFront().catch(() => {});
-    const theirs = attached && !own.has(page)
+    await target.bringToFront().catch(() => {});
+    const theirs = attached && !own.has(target)
       ? "this tab is not ours: open() will navigate it, but close() will leave it open, and tabs it opens are not followed.\n" : "";
     // Coming to the front usually wakes a frozen tab. If it still says nothing, a snapshot would
     // only sit until the call ceiling, so say so now. (Not "open a URL here": it may be their tab.)
-    if ((await answers(page, 5000)) === null)
+    const silent = (await answers(target, 5000)) === null;
+    // AN EXPLICIT SWITCH WINS over a popup that lands while it is happening. A late tab from an
+    // earlier click fires the context's "page" handler, which swings `page` to the popup; on WebKit
+    // CI (2026-10-05) "switched to it" then came back describing the popup, not the tab asked for,
+    // and every later call would have driven the wrong tab.
+    page = target;
+    if (silent)
       return theirs + "switched to it, but the tab is not answering (frozen, discarded or busy). Try it again in a moment, or switch to another tab.";
     return theirs + `switched to it\n\n` + (await snapshot());
   }
@@ -392,14 +423,14 @@ export async function solve({ seconds = 180 } = {}) {
   }
   if (attached) return "already driving your own browser — clear the challenge in the window you can see, then carry on.";
 
-  // Relaunch visible, on the same persistent profile, at the same page.
+  // Relaunch visible, on the same engine and persistent profile, at the same page. (TB_CHANNEL
+  // still applies if the caller set it.) An earlier version also set TB_CHANNEL=chrome here to get
+  // the real Chrome binary, but the channel is read once at load, so that line never took effect:
+  // the window was always Playwright's own build, measured 2026-10-05. It is gone rather than wired
+  // up, because real Chrome does not get past Cloudflare's strict mode either (see the message at
+  // the end), and on a machine without Chrome installed it would have made solve fail outright.
   const wasHeaded = process.env.TB_HEADED;
   process.env.TB_HEADED = "1";
-  // Not just visible - a REAL browser. Cloudflare's strict mode loops its challenge against
-  // Playwright's Chromium build however long a human stares at it, so a visible window alone is
-  // not enough. Measured on claude.ai: 170 seconds of a person clicking, still challenged.
-  const wasChannel = process.env.TB_CHANNEL;
-  if (!wasChannel && ENGINE_NAME === "chromium") process.env.TB_CHANNEL = "chrome";
   try {
     await close();
     const q = await session();
@@ -434,7 +465,6 @@ export async function solve({ seconds = 180 } = {}) {
     ].join("\n");
   } finally {
     if (wasHeaded === undefined) delete process.env.TB_HEADED; else process.env.TB_HEADED = wasHeaded;
-    if (wasChannel === undefined) delete process.env.TB_CHANNEL; else process.env.TB_CHANNEL = wasChannel;
   }
 }
 
@@ -452,10 +482,13 @@ export async function solve({ seconds = 180 } = {}) {
  */
 export async function read({ chars = 3000, slice = 1, find = "" } = {}) {
   const p = await session();
+  if (showsCreds(p)) return CREDS_REFUSAL;
   const text = await p.evaluate(({ find }) => {
     const root = document.querySelector("main, [role=main], article") || document.body;
     const copy = root.cloneNode(true);
     for (const el of copy.querySelectorAll("nav, header, footer, aside, script, style, noscript, [role=navigation], [role=contentinfo], [role=banner]")) el.remove();
+    // A contenteditable field fill_secret typed into holds the secret as page text.
+    for (const el of copy.querySelectorAll("[data-ab-secret]")) el.textContent = "(secret)";
     return (copy.innerText || "").replace(/\n{3,}/g, "\n\n").replace(/[ \t]+/g, " ").trim();
   }, { find }).catch(() => "");
   if (!text) return "no readable text on this page (it may be an app rather than a document — try snapshot)";
@@ -541,6 +574,7 @@ async function collectFrames(p, opts) {
 
 export async function snapshot(opts = {}) {
   const p = await session();
+  if (showsCreds(p)) return CREDS_REFUSAL;
   const main = render(await p.evaluate(collect, opts), opts);
   const frames = await collectFrames(p, opts);
   const out = frames.length ? main + "\n" + frames.join("\n") : main;
@@ -611,6 +645,12 @@ function sameLocation(a, b) {
 }
 
 export async function open(url) {
+  if (/^file:/i.test(String(url))) {
+    let f = null;
+    try { f = fileURLToPath(url); } catch { /* not a usable file URL; goto will say so */ }
+    if (f && isCredsFile(f))
+      return `refused: ${url} is the credentials file fill_secret reads. Opening it would put every value in it into this conversation; use fill_secret with a key name instead.`;
+  }
   const p = await session();
   const res = await p.goto(url, { waitUntil: "domcontentloaded", timeout: 45000 }).catch((e) => ({ error: e.message }));
   await settle(p);
@@ -659,8 +699,10 @@ export async function locate(target) {
     return f.locator(`[data-ab="e${inFrame[2]}"]`).first();
   }
   const m = t.match(/^(button|link|textbox|checkbox|radio|tab|menuitem|combobox|heading|option)\s+["“]?(.+?)["”]?$/i);
+  // Exact name first, then a substring. Both used to be substring matches (Playwright's default), so
+  // the exact pass never happened: 'button "Save"' pressed an earlier "Save draft" (2026-10-05).
   const candidates = m
-    ? [p.getByRole(m[1].toLowerCase(), { name: m[2] }), p.getByRole(m[1].toLowerCase(), { name: m[2], exact: false })]
+    ? [p.getByRole(m[1].toLowerCase(), { name: m[2], exact: true }), p.getByRole(m[1].toLowerCase(), { name: m[2], exact: false })]
     : [p.getByRole("button", { name: t }), p.getByRole("link", { name: t }), p.getByLabel(t), p.getByPlaceholder(t), p.getByText(t, { exact: false })];
   for (const c of candidates) {
     const n = await c.count().catch(() => 0);
@@ -782,7 +824,11 @@ const describe = async (loc) => loc.evaluate((el) => {
     return c.textContent;
   };
   const field = ["input", "textarea", "select"].includes(tag) && !isButton;
-  const txt = el.getAttribute("aria-label") || (field ? lab() || el.getAttribute("placeholder") || el.getAttribute("name") : isButton ? el.value : el.innerText) || "";
+  // In a contenteditable editor the text IS the value, so naming it by its text read a fill_secret
+  // value straight back - in fill_secret's own reply, "filled div "<the key>"" (2026-10-05).
+  const secret = !field && el.dataset?.abSecret;
+  const txt = el.getAttribute("aria-label") || (secret ? el.getAttribute("title") || el.getAttribute("placeholder") || "(secret)"
+    : field ? lab() || el.getAttribute("placeholder") || el.getAttribute("name") : isButton ? el.value : el.innerText) || "";
   return `${field ? "field" : tag} "${txt.replace(/\s+/g, " ").trim().slice(0, 60)}"`;
 }).catch(() => "element");
 
@@ -797,8 +843,14 @@ async function clearPath(p, loc) {
     await loc.scrollIntoViewIfNeeded({ timeout: 3000 }).catch(() => {});
     const box = await loc.boundingBox().catch(() => null);
     if (!box) return notes;
-    const note = await loc.evaluate((target, pt) => {
-      const hit = document.elementFromPoint(pt.x, pt.y);
+    // THE POINT IS MEASURED IN THE TARGET'S OWN DOCUMENT. boundingBox() is relative to the main
+    // page, but elementFromPoint() runs in the target's frame, so for anything inside an iframe the
+    // two disagreed by the frame's offset: clicking a button in a card form hit a DIFFERENT control
+    // in that frame, took it for an overlay and hid it (seen 2026-10-05, "hid an overlay covering
+    // the target: Bravo" on a frame with no overlay at all).
+    const note = await loc.evaluate((target) => {
+      const r = target.getBoundingClientRect();
+      const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
       if (!hit || target === hit || target.contains(hit) || hit.contains(target)) return null;
       let layer = hit;
       for (let n = hit; n && n !== document.body; n = n.parentElement) {
@@ -813,7 +865,7 @@ async function clearPath(p, loc) {
       layer.style.setProperty("visibility", "hidden", "important");
       layer.dataset.abHidden = "1";
       return `hid an overlay covering the target: ${what}`;
-    }, { x: box.x + box.width / 2, y: box.y + box.height / 2 });
+    });
     if (!note) return notes;
     notes.push(note);
     await p.waitForTimeout(300);
@@ -888,23 +940,31 @@ async function after(p, before, notes, { snap = true } = {}) {
 
 export async function click(target, opts = {}) {
   const p = await session();
+  // confirm: true is permission for a confirm THIS click raises, so it ends with the click. It used
+  // to stay armed whenever the click raised none (or missed its target), and the next confirm
+  // anything raised was accepted: measured 2026-10-05, click(Save, confirm) then Enter on a Delete
+  // button answered "Delete everything?" with yes.
   acceptNextConfirm = !!opts.confirm;
-  const loc = await locateOrExplain(target);
-  if (!loc) return `no visible element matches ${JSON.stringify(target)}${missNote()}\n\n${await snapshot({ find: /^e\d+$/.test(target) ? "" : String(target).split(/\s+/).pop(), limit: 20 })}`;
-  const what = await describe(loc);
-  const ambiguous = takeAmbiguity();
-  if (await loc.isDisabled().catch(() => false)) return `${what} is disabled`;
-  const notes = await clearPath(p, loc);
-  if (ambiguous) notes.push(ambiguous);
-  const before = p.url();
   try {
-    await loc.click({ timeout: 5000 });
-  } catch (e) {
-    // last resort: the DOM click, which no overlay can intercept
-    await loc.evaluate((el) => el.click()).catch(() => {});
-    notes.push(`regular click failed (${e.message.split("\n")[0].slice(0, 80)}); used a DOM click`);
+    const loc = await locateOrExplain(target);
+    if (!loc) return `no visible element matches ${JSON.stringify(target)}${missNote()}\n\n${await snapshot({ find: /^e\d+$/.test(target) ? "" : String(target).split(/\s+/).pop(), limit: 20 })}`;
+    const what = await describe(loc);
+    const ambiguous = takeAmbiguity();
+    if (await loc.isDisabled().catch(() => false)) return `${what} is disabled`;
+    const notes = await clearPath(p, loc);
+    if (ambiguous) notes.push(ambiguous);
+    const before = p.url();
+    try {
+      await loc.click({ timeout: 5000 });
+    } catch (e) {
+      // last resort: the DOM click, which no overlay can intercept
+      await loc.evaluate((el) => el.click()).catch(() => {});
+      notes.push(`regular click failed (${e.message.split("\n")[0].slice(0, 80)}); used a DOM click`);
+    }
+    return await after(p, before, [`clicked ${what}`, ...notes], opts);
+  } finally {
+    acceptNextConfirm = false;
   }
-  return after(p, before, [`clicked ${what}`, ...notes], opts);
 }
 
 /**
@@ -923,24 +983,36 @@ export async function fill(target, value, { submit = false, fields = null } = {}
   const p = await session();
 
   if (Array.isArray(fields) && fields.length) {
-    const done = [], missed = [];
+    // THREE OUTCOMES, AND THE REPLY KEEPS THEM APART. A field that took the text, one that was not
+    // there, and one that was there but would not take it (read-only, disabled, not a text field).
+    // The third used to be listed as filled AND as missing, after Playwright's 30s default wait for
+    // it to become editable, so one read-only field cost half a minute and four of them ran the
+    // whole call into its ceiling. It gets 5s, the same allowance as a click.
+    const done = [], missed = [], refused = [];
+    let lastFilled = null;
     for (const f of fields) {
       const loc = await locate(f.target).catch(() => null);
       if (!loc) { missed.push(f.target); continue; }
       await clearPath(p, loc);
-      await loc.fill(String(f.value ?? "")).catch(() => missed.push(f.target));
-      done.push(await describe(loc));
+      const took = await loc.fill(String(f.value ?? ""), { timeout: 5000 }).then(() => true, () => false);
+      if (took) { done.push(await describe(loc)); lastFilled = loc; } else refused.push(await describe(loc));
     }
     const lines = [];
     if (done.length) lines.push(`filled ${done.length}: ${done.join(", ")}`);
     if (missed.length) lines.push(`no visible field matched: ${missed.map((m) => JSON.stringify(m)).join(", ")}`);
+    if (refused.length) lines.push(`found but would not take text (read-only, disabled or not a text field): ${refused.join(", ")}`);
     if (!submit) return lines.join("\n") || "nothing to fill";
+    // Enter goes into the last field that actually took text, and the reply says "pressed Enter"
+    // only when it was: it used to claim it even when the last field was missing and nothing went.
+    if (!lastFilled) return [...lines, "nothing was filled, so Enter was not pressed"].join("\n");
     const before = p.url();
-    const last = done.length ? await locate(fields[fields.length - 1].target).catch(() => null) : null;
-    if (last) await last.press("Enter");
+    await lastFilled.press("Enter");
     return after(p, before, [...lines, "pressed Enter"]);
   }
 
+  // A missing value used to be typed as the word "undefined" and reported as a success.
+  if (target == null || target === "") return "fill needs a target and a value, or a fields array";
+  if (value == null) return `fill needs a value; nothing was typed into ${JSON.stringify(target)}`;
   const loc = await locateOrExplain(target);
   if (!loc) return `no visible field matches ${JSON.stringify(target)}${missNote()}`;
   await clearPath(p, loc);
@@ -979,7 +1051,21 @@ export async function select(target, option) {
   if (!loc) return `no visible dropdown matches ${JSON.stringify(target)}${missNote()}`;
   const native = await loc.evaluate((el) => el.tagName === "SELECT").catch(() => false);
   if (native) {
-    const picked = await loc.selectOption({ label: option }).catch(() => loc.selectOption(option)).catch((e) => e);
+    // LOOK BEFORE ASKING PLAYWRIGHT. selectOption waits its full 30s default for an option that is
+    // not there, and the label-then-value fallback made that twice: a misspelt option cost a whole
+    // minute (60.4s, measured 2026-10-05) before saying so. Read the options instead, allowing a few
+    // seconds for a list that fills in after a fetch, and name what IS offered when there is no match.
+    const want = String(option);
+    const find = (opts) => opts.find((o) => o.label === want) || opts.find((o) => o.value === want)
+      || opts.find((o) => o.label.trim().toLowerCase() === want.trim().toLowerCase());
+    const options = () => loc.evaluate((el) => [...el.options].map((o) => ({ label: o.label || o.text, value: o.value }))).catch(() => []);
+    let opts = await options(), hit = find(opts);
+    for (const end = Date.now() + 3000; !hit && Date.now() < end; hit = find(opts)) {
+      await p.waitForTimeout(250);
+      opts = await options();
+    }
+    if (!hit) return `no option ${JSON.stringify(want)} in ${await describe(loc)}. Options offered: ${opts.slice(0, 12).map((o) => JSON.stringify(o.label)).join(", ") || "(none)"}`;
+    const picked = await loc.selectOption({ value: hit.value }, { timeout: 5000 }).catch((e) => e);
     return picked instanceof Error
       ? `could not pick ${JSON.stringify(option)}: ${picked.message.split("\n")[0]}`
       : `picked ${JSON.stringify(option)} in ${await describe(loc)}`;
@@ -1006,8 +1092,10 @@ export async function select(target, option) {
 
 /** Attach local files to a file input (or the input behind an "Upload" button). */
 export async function upload(target, paths) {
+  const creds = paths.find(isCredsFile);
+  if (creds) return `refused: ${creds} is the credentials file fill_secret reads, and uploading it would send every value in it to this page.`;
   const p = await session();
-  let loc = await locate(target);
+  const loc = await locateOrExplain(target);
   if (!loc) return `no visible element matches ${JSON.stringify(target)}${missNote()}`;
   const isFile = await loc.evaluate((el) => el.tagName === "INPUT" && el.type === "file").catch(() => false);
   if (!isFile) {
@@ -1096,12 +1184,29 @@ export async function back() {
  */
 export async function screenshot(path, { full = false } = {}) {
   const p = await session();
-  const buf = await p.screenshot({ fullPage: full, type: "jpeg", quality: 72 });
-  if (path) await writeFile(path, buf).catch(() => {});
+  if (showsCreds(p)) throw new Error(CREDS_REFUSAL);
+  // A SCREENSHOT IS A REPLY TOO. A value typed by fill_secret into an ordinary text field (an API
+  // key box) is drawn on the page in plain text, and the image goes straight to the model: the
+  // snapshot said "(secret)" while the picture showed the key (seen 2026-10-05). Those fields are
+  // painted over, in every frame that has one. Password fields already render as dots.
+  const fields = await Promise.all(p.frames().map(async (f) => {
+    const l = f.locator("[data-ab-secret]");
+    return { l, n: await l.count().catch(() => 0) };
+  }));
+  const mask = fields.filter((x) => x.n).map((x) => x.l);
+  const masked = fields.reduce((a, x) => a + x.n, 0);
+  const buf = await p.screenshot({ fullPage: full, type: "jpeg", quality: 72, ...(mask.length ? { mask } : {}) });
+  // Say what happened to the file: a failed write used to report "also saved to" all the same.
+  let saved = "";
+  if (path) {
+    saved = isCredsFile(path)
+      ? `, NOT saved to ${path}: that is the credentials file`
+      : await writeFile(path, buf).then(() => `, also saved to ${path}`, (e) => `, NOT saved to ${path}: ${String(e.message).split("\n")[0]}`);
+  }
   return {
     image: buf.toString("base64"),
     mime: "image/jpeg",
-    note: `${full ? "full page" : "viewport"}, ${Math.round(buf.length / 1024)} KB${path ? `, also saved to ${path}` : ""}`,
+    note: `${full ? "full page" : "viewport"}, ${Math.round(buf.length / 1024)} KB${masked ? `, ${masked} secret field${masked === 1 ? "" : "s"} masked` : ""}${saved}`,
   };
 }
 
@@ -1129,8 +1234,16 @@ export async function network({ failed = false, thirdParty = false, match, limit
   const p = await session();
   const host = await p.evaluate(() => location.hostname).catch(() => "");
   // Compare the last two labels, so cdn.example.com counts as the same site as example.com but
-  // aplo-evnt.com does not. Good enough without shipping a public-suffix list.
-  const site = (h) => h.split(".").slice(-2).join(".");
+  // aplo-evnt.com does not. Good enough without shipping a public-suffix list, with two exceptions
+  // it got wrong: under a country's second level (co.uk, com.au, co.jp) the last two labels are the
+  // suffix itself, so a pixel on tracker.co.uk counted as first-party on shop.example.co.uk and was
+  // filtered OUT (measured 2026-10-05); and an IP address is one host, not labels to trim.
+  const site = (h) => {
+    if (/^[\d.]+$/.test(h) || h.includes(":")) return h;
+    const p = h.split(".");
+    const n = p.length >= 3 && p[p.length - 1].length === 2 && /^(co|com|net|org|gov|edu|ac|ne|or|go)$/.test(p[p.length - 2]) ? 3 : 2;
+    return p.slice(-n).join(".");
+  };
   let rows = netLog;
   if (failed) rows = rows.filter((r) => r.status === 0 || (r.status !== null && r.status >= 400));
   if (thirdParty) rows = rows.filter((r) => { try { return site(new URL(r.url).hostname) !== site(host); } catch { return false; } });
@@ -1167,7 +1280,12 @@ export async function inspect(target) {
     const cs = getComputedStyle(el);
     const keys = ["display", "position", "visibility", "opacity", "z-index", "color", "background-color", "font-size", "font-weight", "cursor", "pointer-events", "overflow"];
     const computed = {}; for (const k of keys) { const v = cs.getPropertyValue(k); if (v) computed[k] = v; }
-    const attrs = {}; for (const a of el.attributes) attrs[a.name] = a.value.length > 120 ? a.value.slice(0, 120) + "…" : a.value;
+    // A FIELD'S VALUE CAN BE A SECRET, and inspect printed it twice: as the element's text, and as
+    // its value attribute where the page mirrors one (React does). On 2026-10-05 inspecting a field
+    // fill_secret had just filled returned the key itself, for a password field too. Same rule as
+    // the snapshot: a secret or password field says (secret), never what is in it.
+    const secret = el.dataset?.abSecret === "1" || (el.tagName === "INPUT" && el.type === "password");
+    const attrs = {}; for (const a of el.attributes) attrs[a.name] = secret && a.name === "value" ? "(secret)" : a.value.length > 120 ? a.value.slice(0, 120) + "…" : a.value;
     let covered = null;
     if (r.width && r.height) {
       const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
@@ -1176,7 +1294,7 @@ export async function inspect(target) {
     }
     return {
       tag: el.tagName.toLowerCase(),
-      text: (el.innerText || el.value || "").replace(/\s+/g, " ").trim().slice(0, 120),
+      text: secret ? (el.value ? "(secret)" : "") : (el.innerText || el.value || "").replace(/\s+/g, " ").trim().slice(0, 120),
       box: { x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) },
       inViewport: r.top < innerHeight && r.bottom > 0 && r.left < innerWidth && r.right > 0,
       computed, attrs, covered,
