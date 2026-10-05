@@ -3,6 +3,56 @@
 Every entry says what was wrong, because that is the useful half. Numbers are from
 `npm run bench` on the day, against the snapshot Playwright's MCP server sends.
 
+## Unreleased
+
+From a bug hunt on 2026-10-05. Each item has a test in `test/hunt.test.mjs` or `test/mcp.test.mjs`
+that failed on 0.8.1.
+
+- **A secret reached the conversation through side doors.** In a `contenteditable` field the text
+  is the value, so `fill_secret`'s own reply named the field by the key (`filled div "<key>"`), and
+  the snapshot and `read` quoted it. `inspect` printed a field's value as its text and again as a
+  mirrored `value` attribute, so inspecting a field `fill_secret` had just filled returned the key
+  itself, for a password field too. And `screenshot` drew a key typed into an ordinary text box in
+  plain text, in the image the model receives. All of these now show `(secret)` or paint the field
+  over. `open` on the credentials file returned every value in it, and
+  `upload` would have posted it; both refuse now, a tab that reaches the file another way is not
+  snapshotted, read or pictured, and a screenshot will not overwrite it.
+- **`solve` could never use the time it offered.** It gives a person 180 s by default, and the call
+  ceiling cut it off at 120 s with "the page may be stuck". `solve`, `wait` and `downloads` now get
+  the seconds they were asked for, plus a margin. Its switch to the real Chrome binary never took
+  effect (the channel is read once at load) and is gone rather than wired up.
+- **`confirm: true` outlived its click.** When the click raised no confirm, the permission stayed
+  armed and the next confirm anything raised was accepted, a "Delete everything?" included.
+- **Clicking inside an iframe hid the frame's other controls.** The overlay check measured the
+  point against the main page and looked it up inside the frame.
+- **`tabs to` could describe the wrong tab.** A popup landing mid-switch took over, which is what
+  turned the WebKit CI run red on 2026-10-05.
+- **`fill` with no value typed the word "undefined"** and called it filled. A batch with a field
+  that would not take text spent 30 s on it and then listed it as both filled and missing; a batch
+  submit said "pressed Enter" when it had pressed nothing.
+- **A misspelt `<select>` option took a minute to report** (two 30 s waits). It now answers in
+  seconds and lists the options.
+- **`network({ thirdParty })` missed trackers on country domains**: on `shop.example.co.uk`, a
+  pixel on `tracker.co.uk` counted as first-party.
+- **`screenshot` said "also saved to" a path it had failed to write.**
+- **Two downloads with the same name kept one file.** The second `report.csv` replaced the first on
+  disk while `downloads` listed both; the folder outlives the session, so an older file went the
+  same way. A newcomer is numbered now, `report (1).csv`, as a browser would.
+- **`'button "Save"'` pressed an earlier "Save draft".** The exact-name pass was a substring match
+  like the fallback after it, so it never ran. It is exact now; the fallback is unchanged.
+- **`snapshot` with a CSS `scope` containing quotes** (`form[name="login"]`) threw "not a valid
+  selector" from a ref lookup that ran first, unescaped.
+- `cli/attach.mjs` ignored `TB_CDP`, although the README said it did the same thing.
+- The first-run message said it was installing `@modelcontextprotocol` (a scope, not a package).
+- The browser tests wrote `report.csv` into the real `~/.cache/thinbrowser/downloads`, over any
+  file of that name someone had downloaded there. They use a temp folder now.
+- Docs: the README said WebKit was both untested and passing, told you to use `js` to read prose
+  (there is `read`), and repeated a sentence; the plugin listing still said "Agent Browser".
+- CI ran on pushes to `master`, which stopped existing when the default branch became `main`, so
+  0.8.0 and 0.8.1 were never tested on push.
+- `package.json` now carries `mcpName`, which the MCP registry requires before it will list an npm
+  server.
+
 ## 0.8.1 (2026-10-04)
 
 - **A hung page meant a hung agent.** On 2026-09-29 one call never answered and used up a whole

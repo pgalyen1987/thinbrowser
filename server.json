@@ -28,7 +28,7 @@
         },
         {
           "name": "TB_BROWSER",
-          "description": "chromium (default) or firefox. Both pass the full test suite; WebKit is untested.",
+          "description": "chromium (default), firefox or webkit. All three run the full test suite in CI.",
           "isRequired": false
         },
         {

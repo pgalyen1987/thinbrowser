@@ -50,7 +50,7 @@ Each row is a thing that cost us time first, then got a tool.
 | Cookie bars and chat bubbles intercept clicks | `click` scrolls to the target, checks what is actually on top of it, presses the overlay's Accept/Close button or hides the layer, and says which. |
 | Two things on the page share a name | `click` acts on the first and **says** it had a choice, with where the others are. Silence here is how a click meant for a wizard's submit button reopens a sidebar instead. |
 | "Not found" and "not loaded yet" look the same | `wait` answers one of three things: there; still loading (requests in flight or the DOM changed in the last 800ms); absent on a page that has gone idle. |
-| Secrets pass through the transcript | `fill_secret` takes a key NAME from a credentials file; the value reaches the page only, and later snapshots show the field as `(secret)`. |
+| Secrets pass through the transcript | `fill_secret` takes a key NAME from a credentials file; the value reaches the page only. Snapshots and `inspect` show the field as `(secret)`, and screenshots paint over it. |
 | Dropdowns are not `<select>` any more | `select` drives a real `<select>` and an ARIA listbox/combobox, and confirms from `aria-selected` rather than from the click having landed. |
 | Filling a form costs a round-trip per field | `fill` takes a `fields` array and does the whole form in one call. |
 | A screenshot you cannot see | `screenshot` returns the image itself, so looking at a page is one call rather than save-then-read. |
@@ -118,7 +118,7 @@ twenty characters and never had the problem. Both numbers are in the benchmark.
   `--remote-debugging-port=9224`, for the case where logging in is not something to automate: 2FA
   makes it impossible and doing it on someone's behalf is not the job. It opens its own page, never
   navigates theirs, and `close` detaches rather than shutting their browser. `cli/attach.mjs` does
-  the same for one-off scripts outside the MCP.
+  the same for one-off scripts outside the MCP (it reads `TB_CDP_PORT` first, then `TB_CDP`).
 - `TB_DOWNLOADS` moves where downloads land (default `~/.cache/thinbrowser/downloads`).
 - **WebKit on a distro that is not Ubuntu 24.04:** `npx playwright install-deps webkit` fails on
   Kali and Debian testing, because it apt-gets Ubuntu package names that do not exist there
@@ -139,14 +139,17 @@ twenty characters and never had the problem. Both numbers are in the benchmark.
 
 ## Limits, so they are not a surprise
 
-- WebKit is not tested. Chromium and Firefox are; `TB_BROWSER=firefox` switches engine, and the
-  whole browser suite passes on both.
-- Frames are collected up to eight deep in document order; an ad-heavy page with dozens is capped.
-- All three engines pass the whole browser suite: Chromium, Firefox and WebKit. `TB_BROWSER` picks
+- All three engines run the whole suite in CI: Chromium, Firefox and WebKit. `TB_BROWSER` picks
   one, and each keeps its own profile directory.
-- `snapshot` describes interactive elements and headings. It is not a reader for prose-heavy pages —
-  use `js` for that.
+- The first eight child frames are collected, in document order; an ad-heavy page with dozens is capped.
+- `snapshot` describes interactive elements and headings. For the prose, use `read`.
 - `network` starts recording when the server starts driving, so it has nothing from before that.
+  `thirdParty` tells sites apart without a public-suffix list: it knows country domains like
+  `example.co.uk`, but two sites on one shared host such as `github.io` count as the same site.
+- One server drives one tab at a time. Agents that share a server (subagents of one session) share
+  that tab, so give each its own server if they browse at the same moment.
+- Every call answers within `TB_CALL_TIMEOUT` seconds (default 120), plus any wait it was asked for
+  (`solve`, `wait`, `downloads`). The browser work itself is not cancelled.
 
 ## What it will not do
 
@@ -169,9 +172,7 @@ For those, the answer is a browser **this tool did not launch**: start Chrome yo
 session, so there is nothing to solve. `solve` says so rather than letting you keep clicking.
 
 What it will not do is *pretend*: spoofing a fingerprint is a race lost on the next update, it
-breaks the terms of most sites worth visiting, and it is the fastest way to get a tool delisted. Dressing up as something
-else is a race that gets lost on the next update, and it breaks the terms of most sites worth
-visiting.
+breaks the terms of most sites worth visiting, and it is the fastest way to get a tool delisted.
 
 ## What it does with your data
 
@@ -187,9 +188,11 @@ point it at. Specifically:
   away each run; deleting the directory signs everything out.
 - **Credentials.** `fill_secret` reads a named value from your credentials file
   (`~/.config/rebel-studios/creds.env` by default, `TB_CREDS` to move it) and types it into the
-  page. **The value never appears in the tool's reply**, and later snapshots show the field as
-  `(secret)` rather than its contents — there is a test that fails if it ever leaks. The file is
-  read, never written, and never sent anywhere but the page you directed it to.
+  page. **The value never appears in the tool's reply**: snapshots and `inspect` show the field as
+  `(secret)`, screenshots paint over it, and the file itself cannot be opened, uploaded or
+  overwritten through the other tools. There are tests that fail if any of that leaks. The one
+  exception is `js`, which returns whatever you ask the page for. The file is read, never written,
+  and its values go nowhere but the field you named.
 - **Downloads** land in `~/.cache/thinbrowser/downloads` (`TB_DOWNLOADS` to move it) and stay
   there until you remove them.
 - **Screenshots** are returned inline to your client, and written to disk only when you pass a path.

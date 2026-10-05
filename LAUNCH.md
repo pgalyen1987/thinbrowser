@@ -13,7 +13,7 @@ and `node bench/vercel.mjs` before reusing them; live pages change.
 
 ---
 
-## Show HN (posted 2026-10-04 as rebelstudios)
+## Show HN (NOT posted: on 2026-10-04 HN held the rebelstudios account at /showlim; no thinbrowser story on HN as of 2026-10-05)
 
 **Title:** Show HN: thinbrowser – AI agent page snapshots, ~25x smaller than agent-browser
 

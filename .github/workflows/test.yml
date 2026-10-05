@@ -9,7 +9,7 @@ name: test
 
 on:
   push:
-    branches: [master]
+    branches: [main]
   pull_request:
   schedule:
     - cron: "17 6 * * 1" # Monday morning, to catch drift in the published numbers
