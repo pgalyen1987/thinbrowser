@@ -1365,3 +1365,64 @@ export async function request(method, url, { headers = {}, body } = {}) {
   const hdrLines = Object.entries(hdrs).slice(0, 30).map(([k, v]) => `${k}: ${v}`).join("\n");
   return `${opts.method} ${url}\n→ ${r.status()} ${r.statusText() || ""}\n${hdrLines}\n\n${bodyOut}`.trim();
 }
+
+/**
+ * SEVERAL ACTIONS, ONE CALL. A five-step flow (open, fill, pick, submit, wait) cost five round-trips,
+ * and the round-trip is the slow part, not the browser. A reader asked for exactly this on
+ * 2026-10-14: better at "chaining multiple actions together smoother".
+ *
+ * Each step runs only after the one before it worked. The first failure stops the run and names the
+ * step, so a half-done flow is never reported as done. A failure here is either a thrown error or
+ * one of the actions' own "didn't happen" answers (no element matched, absent after waiting...),
+ * which they return as text rather than throw, so this reads them the same way a caller would.
+ * One line per step; read, js and snapshot steps keep their full answer, because that answer is
+ * the point of the step; the run ends with the page as it was left.
+ */
+const STEP_FAILED = /^(?:no visible (?:element|dropdown|field) match|no tab matches|no Next\/Continue\/Submit|fill needs|nothing (?:to fill|was filled)|still loading after|absent:|error:)|no visible field matched:|found but would not take text|is still there and the page is idle|not ours to close/m;
+const KEEP_WHOLE = new Set(["read", "js", "snapshot"]);
+
+async function runStep(s) {
+  switch (s.do) {
+    case "open": return open(s.url);
+    case "click": return click(s.target, { snap: false, confirm: s.confirm });
+    case "fill": return fill(s.target, s.value, { submit: s.submit, fields: s.fields });
+    case "fill_secret": return fillSecret(s.target, s.key);
+    case "select": return select(s.target, s.option);
+    case "upload": return upload(s.target, s.paths || []);
+    case "press": return press(s.key);
+    case "wait": return wait(s.target, { gone: s.gone, timeout: (s.seconds || 10) * 1000 });
+    case "next": return next({ snap: false });
+    case "back": return back();
+    case "tabs": return tabs({ to: s.to });
+    case "js": return js(s.code);
+    case "read": return read({ find: s.find || "", chars: s.chars || 3000 });
+    case "snapshot": return snapshot({ find: s.find, scope: s.scope, limit: s.limit });
+    default: throw new Error(`unknown step "${s.do}"`);
+  }
+}
+
+export async function steps(list, { snap = true } = {}) {
+  if (!Array.isArray(list) || !list.length) return "steps needs a non-empty list of steps";
+  const lines = [];
+  const firstLine = (s) => String(s ?? "").split("\n").find((l) => l.trim()) || "done";
+  const end = async (tail = "") => lines.join("\n") + tail + (snap ? "\n\n" + (await snapshot({ limit: 40 })) : "");
+  for (const [i, s] of list.entries()) {
+    const label = `${i + 1}/${list.length} ${s.do}`;
+    let out;
+    try {
+      out = await runStep(s);
+    } catch (e) {
+      lines.push(`${label}: FAILED, ${String(e.message || e).split("\n")[0]}`);
+      const left = list.length - i - 1;
+      return end(`\nstopped at step ${i + 1} of ${list.length}; ${left} later step${left === 1 ? "" : "s"} did not run`);
+    }
+    const text = String(out ?? "");
+    if (STEP_FAILED.test(text)) {
+      lines.push(`${label}: FAILED, ${firstLine(text)}`);
+      const left = list.length - i - 1;
+      return end(`\nstopped at step ${i + 1} of ${list.length}; ${left} later step${left === 1 ? "" : "s"} did not run`);
+    }
+    lines.push(KEEP_WHOLE.has(s.do) ? `${label}:\n${text.length > 4000 ? text.slice(0, 4000) + "\n…" : text}` : `${label}: ${firstLine(text)}`);
+  }
+  return end();
+}

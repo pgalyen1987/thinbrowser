@@ -13,7 +13,7 @@ test("tools are listed and open/click answer in text", async () => {
   await client.connect(transport);
   try {
     const { tools } = await client.listTools();
-    for (const t of ["open", "snapshot", "click", "fill", "fill_secret", "wait", "next", "js"]) assert.ok(tools.some((x) => x.name === t), t);
+    for (const t of ["open", "snapshot", "click", "fill", "fill_secret", "wait", "next", "js", "steps"]) assert.ok(tools.some((x) => x.name === t), t);
     const url = pathToFileURL(join(import.meta.dirname, "fixtures/overlay.html")).href;
     const opened = await client.callTool({ name: "open", arguments: { url } });
     assert.match(opened.content[0].text, /button "Continue to payment"/);

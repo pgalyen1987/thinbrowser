@@ -353,3 +353,31 @@ test("open survives a navigation that returns no response object", async () => {
   assert.doesNotMatch(again, /Cannot read properties/);
   assert.ok(again.length > 0);
 });
+
+test("steps runs a whole flow in one call and ends on the page it left", async () => {
+  // A reader asked for smoother chaining (2026-10-14): five round-trips for one form is the slow part.
+  const out = await b.steps([
+    { do: "open", url: page("form.html") },
+    { do: "fill", target: "Email", value: "pat@example.com" },
+    { do: "select", target: "Plan", option: "Pro" },
+    { do: "next" },
+    { do: "wait", target: "Welcome pat@example.com" },
+    { do: "js", code: "document.querySelector('#msg').textContent" },
+  ]);
+  assert.doesNotMatch(out, /FAILED/, out.slice(0, 400));
+  assert.match(out, /^1\/6 open: /m);
+  assert.match(out, /^5\/6 wait: "Welcome pat@example\.com" is there/m);
+  assert.match(out, /^6\/6 js:\n.*Welcome pat@example\.com/m);
+  assert.match(out, /form "Login":/, "the run did not end with a snapshot");
+});
+
+test("steps stops at the first failure, names it, and never runs the steps after it", async () => {
+  const out = await b.steps([
+    { do: "open", url: page("form.html", "?steps-stop") },
+    { do: "click", target: 'button "No such button"' },
+    { do: "fill", target: "Email", value: "never@example.com" },
+  ]);
+  assert.match(out, /^2\/3 click: FAILED, no visible element matches/m);
+  assert.match(out, /stopped at step 2 of 3; 1 later step did not run/);
+  assert.equal(await b.js("document.querySelector('#email').value"), "", "a step after the failure ran");
+});

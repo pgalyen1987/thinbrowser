@@ -110,6 +110,23 @@ server.registerTool("wait", {
   inputSchema: { target, gone: z.boolean().optional(), seconds: z.number().optional() },
 }, safe(({ target: t, gone, seconds }) => b.wait(t, { gone, timeout: (seconds || 10) * 1000 }), ({ seconds }) => waitsFor(seconds)));
 
+// Several actions in one call: the round-trip, not the browser, is what makes a flow slow.
+const step = z.object({
+  do: z.enum(["open", "click", "fill", "fill_secret", "select", "upload", "press", "wait", "next", "back", "tabs", "js", "read", "snapshot"]),
+  url: z.string().optional(), target: z.string().optional(), value: z.string().optional(),
+  fields: z.array(z.object({ target: z.string(), value: z.string() })).optional(), submit: z.boolean().optional(),
+  key: z.string().optional().describe("press: the key; fill_secret: the credential's name"),
+  option: z.string().optional(), paths: z.array(z.string()).optional(), confirm: z.boolean().optional(),
+  seconds: z.number().optional(), gone: z.boolean().optional(), to: z.string().optional(),
+  code: z.string().optional(), find: z.string().optional(), scope: z.string().optional(),
+  limit: z.number().int().optional(), chars: z.number().optional(),
+});
+server.registerTool("steps", {
+  description: "Run several actions in ONE call, in order, e.g. open, fill, select, next, wait, read. Each step takes the same arguments as its own tool. Stops at the first step that fails and names it, so a half-done flow is never reported as done. Returns one line per step (read, js and snapshot steps keep their full answer) and the final page's snapshot.",
+  inputSchema: { steps: z.array(step).min(1).max(40), snap: z.boolean().optional().describe("end with a snapshot of the final page (default true)") },
+}, safe(({ steps: list, snap }) => b.steps(list, { snap: snap !== false }),
+  ({ steps: list }) => waitsFor((list || []).reduce((sum, s) => sum + (s.seconds || 10) + 20, 0))));
+
 server.registerTool("next", {
   description: "Press the page's forward button (Next, Continue, Submit, Done...), preferring one inside a form or dialog. For wizards. Lists the page's buttons if there is none.",
   inputSchema: {},
