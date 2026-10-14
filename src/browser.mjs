@@ -330,6 +330,12 @@ export async function tabs({ to, shut } = {}) {
   if (shut !== undefined) {
     const target = pick(shut);
     if (!target) return `no tab matches ${JSON.stringify(shut)}\n` + (await Promise.all(all.map(describe))).join("\n");
+    // ATTACHED MEANS BORROWED, here as in close(). Found 2026-10-14: close() spared their tabs, but
+    // `shut` closed any tab by number, so one wrong index could take a tab holding an unposted draft.
+    if (attached && !own.has(target)) {
+      return "that tab is not ours to close: it was open before we attached, or the person opened it. " +
+        "Only tabs this session opened can be shut.\n" + (await Promise.all(all.map(describe))).join("\n");
+    }
     if (all.length === 1) return "that is the only tab; use close to end the session instead";
     const wasCurrent = target === page;
     await target.close().catch(() => {});

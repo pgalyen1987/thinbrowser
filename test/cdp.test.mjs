@@ -212,6 +212,21 @@ test("a tab of ours closed by someone else is replaced by a new one of ours", as
   assert.match(await ab.js("location.search"), /reopened/);
 });
 
+test("shut refuses a tab of theirs", async (t) => {
+  if (skip) return t.skip("no Chromium available");
+  // Found by an agent on 2026-10-14: close() spared their tabs, but tabs({ shut }) closed any tab by
+  // number, so one wrong index could close the owner's tab with an unposted draft in it.
+  await ab.open(fixture + "?ours-shut");
+  const row = (await ab.tabs()).split("\n").find((l) => /form\.html$/.test(l));
+  assert.ok(row, "their tab is not in the list");
+  const reply = await ab.tabs({ shut: row.match(/^\d+/)[0] });
+  assert.equal(theirPage.isClosed(), false, "shut closed their tab");
+  assert.match(reply, /not ours to close/, `shut gave no refusal:\n${reply.slice(0, 200)}`);
+  const ours = (await ab.tabs()).split("\n").find((l) => /\?ours-shut$/.test(l));
+  assert.ok(ours, "our own tab went missing");
+  assert.match(await ab.tabs({ shut: ours.match(/^\d+/)[0] }), /closed it/, "shut refused our own tab");
+});
+
 test("close leaves a tab of theirs open even after we switched to it", async (t) => {
   if (skip) return t.skip("no Chromium available");
   // Switching to their tab (to read it) is allowed; closing the session must not take it with us.
