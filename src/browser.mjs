@@ -78,6 +78,20 @@ let netIndex = new WeakMap();
 /** A persistent context, so a login made once survives between sessions. Headless unless TB_HEADED=1. */
 export async function session({ fresh = false } = {}) {
   if (ctx && !fresh) {
+    // AN ATTACHED CONNECTION DIES WHEN THE OWNER RESTARTS CHROME, and that failure does not look
+    // like the context death handled below: the transport is gone but `page.isClosed()` still
+    // answers false, so the stale handle was reused and the next open() quietly fell through to
+    // the tool's OWN signed-out profile. The symptom is a login page on a site the owner is
+    // plainly signed into, with nothing in the log to say why - which is exactly what a
+    // long-lived MCP server showed for AdMob after a Chrome restart, while a fresh process
+    // driving the same browser was signed in. Check the transport before trusting the handles.
+    if (attached && browser && !browser.isConnected()) {
+      // `own` is left alone: it is a WeakSet, so pages from the dead browser fall out of it on
+      // their own and can never match a page from the new connection.
+      browser = null; ctx = null; page = null; attached = false;
+    }
+  }
+  if (ctx && !fresh) {
     // A CONTEXT CAN DIE UNDER US and the old code handed the dead handle back regardless, so
     // every later call failed with "Target page, context or browser has been closed" - forever,
     // with no recovery short of restarting the server. It happens for ordinary reasons: the
