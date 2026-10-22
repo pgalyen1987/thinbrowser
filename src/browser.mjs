@@ -118,7 +118,17 @@ export async function session({ fresh = false } = {}) {
   // tool nobody leaves configured. So a failed attach falls through to this engine's own profile,
   // loudly — silence here would leave a caller thinking it was driving a signed-in session when it
   // was not. TB_CDP_STRICT=1 restores the hard failure for work that is pointless signed out.
-  if (CDP) {
+  //
+  // Attaching is Chromium-only: connectOverCDP speaks the DevTools protocol, and Playwright's
+  // Firefox and WebKit builds do not. With TB_BROWSER=firefox and TB_CDP both set, this attached
+  // to whatever Chromium answered the port — so a caller who asked for Firefox drove Chrome
+  // instead and was never told. Asking for one engine and silently getting another is worse than
+  // not attaching at all; it cost an afternoon on 2026-10-22 trying to reach a Firefox extension.
+  if (CDP && ENGINE_NAME !== "chromium") {
+    console.error(`thinbrowser: TB_CDP cannot attach with TB_BROWSER=${ENGINE_NAME} — attaching speaks the DevTools protocol, which only Chromium does.`);
+    console.error(`thinbrowser: using ${ENGINE_NAME}'s own profile: a separate browser, with none of your extensions and none of your logins. Unset TB_BROWSER to attach, or unset TB_CDP to silence this.`);
+  }
+  if (CDP && ENGINE_NAME === "chromium") {
     try {
       // Its own page, never one of theirs: navigating a tab out from under someone loses whatever
       // they were doing in it.

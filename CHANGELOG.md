@@ -3,10 +3,22 @@
 Every entry says what was wrong, because that is the useful half. Numbers are from
 `npm run bench` on the day, against the snapshot Playwright's MCP server sends.
 
-## Unreleased
+## 0.9.0 (2026-10-22)
 
-From a bug hunt on 2026-10-05. Each item has a test in `test/hunt.test.mjs` or `test/mcp.test.mjs`
-that failed on 0.8.1.
+From a bug hunt on 2026-10-05, plus one fault found in use on 2026-10-22. Each item has a test in
+`test/hunt.test.mjs`, `test/mcp.test.mjs` or `test/cdp.test.mjs` that failed on 0.8.1.
+
+- **Asking for Firefox could drive Chrome, silently.** `connectOverCDP` speaks Chromium's protocol
+  and Playwright's Firefox and WebKit builds do not, but the attach ran whatever `TB_BROWSER` said.
+  With `TB_BROWSER=firefox` and `TB_CDP` both set it attached to the Chromium answering the port, so
+  a caller who asked for Firefox got `HeadlessChrome` and was never told — and the fallback advice,
+  "start Chrome with `--remote-debugging-port`", can never help a Firefox run. Attaching is now
+  Chromium-only, the engine you asked for is the engine you get, and the reason is printed. Found
+  the slow way: an afternoon spent trying to reach a Firefox extension through a tool that was
+  quietly in Chrome. The README said each engine keeps its own profile; it did not say attaching
+  cannot work for two of them, which is the part that matters.
+- **New: `steps`** runs a list of actions in one call and stops at the first failure.
+- **New: the attached session reconnects** when the Chrome it is attached to restarts.
 
 - **A secret reached the conversation through side doors.** In a `contenteditable` field the text
   is the value, so `fill_secret`'s own reply named the field by the key (`filled div "<key>"`), and

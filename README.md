@@ -142,6 +142,12 @@ twenty characters and never had the problem. Both numbers are in the benchmark.
 
 - All three engines run the whole suite in CI: Chromium, Firefox and WebKit. `TB_BROWSER` picks
   one, and each keeps its own profile directory.
+- **Attaching (`TB_CDP`) is Chromium-only**, because it speaks the DevTools protocol and Playwright's
+  Firefox and WebKit builds do not. So `TB_BROWSER=firefox` and `TB_CDP` together cannot drive your
+  running Firefox: you get Playwright's own Firefox, in its own profile, with none of your
+  extensions and none of your logins. If what you need is a signed-in session or an installed
+  extension (a wallet, a password manager), it has to be a Chromium you started with
+  `--remote-debugging-port`.
 - The first eight child frames are collected, in document order; an ad-heavy page with dozens is capped.
 - `snapshot` describes interactive elements and headings. For the prose, use `read`.
 - `network` starts recording when the server starts driving, so it has nothing from before that.

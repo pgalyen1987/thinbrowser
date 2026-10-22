@@ -144,6 +144,38 @@ test("a dead endpoint fails in words a caller can act on", async (t) => {
   assert.match(err, /9499|ECONNREFUSED|connect/i);
 });
 
+test("TB_CDP with a non-Chromium engine drives that engine, and says why", async (t) => {
+  if (skip) return t.skip("no Chromium available");
+  // Old: connectOverCDP speaks Chromium's protocol, but the attach ran whatever TB_BROWSER asked
+  // for. With TB_BROWSER=firefox and TB_CDP both set it attached to the Chromium answering the
+  // port, so a caller who asked for Firefox silently drove Chrome and was never told — and the
+  // fallback advice ("start Chrome with --remote-debugging-port") can never help a Firefox run.
+  // Asking for one engine and getting another is worse than not attaching at all.
+  //
+  // Both consts are read once at module load, so this has to be a fresh process.
+  const mod = pathToFileURL(join(import.meta.dirname, "..", "src", "browser.mjs")).href;
+  const script = `const b = await import(${JSON.stringify(mod)});
+    await b.open(${JSON.stringify(fixture)});
+    process.stdout.write(await b.js("navigator.userAgent"));
+    await b.close();`;
+  const { spawn } = await import("node:child_process");
+  const proc = spawn(process.execPath, ["--input-type=module", "-e", script], {
+    env: { ...process.env, TB_BROWSER: "firefox", TB_CDP: String(PORT), TB_EPHEMERAL: "1" },
+  });
+  let out = "", err = "";
+  proc.stdout.on("data", (d) => (out += d));
+  proc.stderr.on("data", (d) => (err += d));
+  const code = await new Promise((r) => proc.on("close", r));
+  if (/Executable doesn't exist|playwright install/i.test(err)) return t.skip("no Playwright Firefox installed");
+  assert.equal(code, 0, `the run failed:\n${err.slice(0, 400)}`);
+  // The engine that was asked for is the engine that ran.
+  assert.match(out, /Firefox\//, `TB_BROWSER=firefox drove something else: ${out.slice(0, 120)}`);
+  assert.doesNotMatch(out, /Chrome\/|Chromium/, `it attached to the Chromium on ${PORT}: ${out.slice(0, 120)}`);
+  // And it said so, without the Chrome-only advice that cannot apply here.
+  assert.match(err, /TB_CDP cannot attach with TB_BROWSER=firefox/, `no explanation was given:\n${err.slice(0, 400)}`);
+  assert.doesNotMatch(err, /Start Chrome with/, "it gave Chrome advice for a Firefox run");
+});
+
 test("a blank tab another process just opened is never taken", async (t) => {
   if (skip) return t.skip("no Chromium available");
   // Measured in the owner's Chrome on 2026-09-30 07:25: the main session opened a tab for a Gmail
