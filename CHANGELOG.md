@@ -3,6 +3,50 @@
 Every entry says what was wrong, because that is the useful half. Numbers are from
 `npm run bench` on the day, against the snapshot Playwright's MCP server sends.
 
+## 0.10.0 (2026-11-03)
+
+Web components. Both faults have a test in `test/shadow.test.mjs` that failed before the fix, on a
+fixture whose only controls live inside an open shadow root — which is how YouTube, large parts of
+Google's own apps, Salesforce Lightning and anything built on Lit, Polymer or Stencil are built.
+The snapshot is byte-identical on pages with no shadow root (579 and 1,748 characters on the two
+fixtures measured, before and after), so none of the size figures move.
+
+- **A page built from web components snapshotted as half-empty.** `collect` gathered elements with
+  `querySelectorAll`, which does not descend through a shadow boundary, so every control inside an
+  open shadow root was absent: not listed, given no ref, and therefore unaddressable. It did not
+  read as "there is more here you cannot see" — it read as "this control does not exist", which is
+  indistinguishable from a page that failed to render, and sends a caller hunting for a selector
+  that was never going to appear. It now walks the tree and steps into each open `shadowRoot` at
+  its host's position, so shadow content is listed in document order where a reader expects it.
+  Descendants only, as `querySelectorAll` was. A CLOSED root returns null from `.shadowRoot` and
+  nothing can reach inside it; that limit is left standing rather than papered over, and a test
+  pins that it stays honest.
+- **Clicking a control inside a web component hid the whole component, and still said it worked.**
+  `clearPath` asks what is under the target's centre point and moves it aside if it is something
+  else. But `elementFromPoint` does not pierce a shadow root — it returns the HOST — and
+  `host.contains(itsOwnShadowChild)` is false, so all three "that is my own target or its ancestor"
+  guards missed and the host was taken for an overlay sitting on the target. It got
+  `visibility: hidden !important`, which hid the button that was about to be pressed. The click then
+  succeeded through the DOM-click fallback and reported success, so nothing looked wrong until the
+  NEXT call found an invisible component and spent Playwright's full 30 s default waiting for it:
+  the damage surfaced one call late, as a field that would not fill. The hit test now descends
+  through open shadow roots to the element actually under the point, and ancestry is compared
+  through hosts as well as parents — which the fixed/sticky search needed too, since a
+  component-based cookie bar keeps its `position` on the host, unreachable from inside the shadow
+  tree by `parentElement` alone. Found by the first fix: once the snapshot could see shadow
+  controls, driving one exposed this immediately.
+- **A consent bar that was itself a web component got hidden instead of accepted, and the consent
+  was never given.** When a cookie bar is a custom element, the Accept button the site provides
+  lives in the host's own shadow root, and the dismiss search used `layer.querySelectorAll`, which
+  cannot see through a shadow boundary. So the polite path — press the button that is there — was
+  skipped and the bar was given `visibility: hidden` instead. That clears the path, so nothing
+  looked broken and no reply said anything was wrong; but the site had no record of any consent, so
+  it was free to serve the bar again on the very next navigation, and a run would hide a fresh copy
+  on every page it visited while never getting the cookie that would have stopped it. The search
+  now descends open shadow roots the same way the snapshot's walker does, scoped to the layer and
+  descendants-only, so the layer is never mistaken for its own dismiss button. The non-shadow path
+  is unchanged and still covered by the older cookie-bar/chat-widget test.
+
 ## 0.9.0 (2026-10-22)
 
 From a bug hunt on 2026-10-05, plus one fault found in use on 2026-10-22. Each item has a test in

@@ -880,15 +880,54 @@ async function clearPath(p, loc) {
     // the target: Bravo" on a frame with no overlay at all).
     const note = await loc.evaluate((target) => {
       const r = target.getBoundingClientRect();
-      const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
-      if (!hit || target === hit || target.contains(hit) || hit.contains(target)) return null;
+      const x = r.left + r.width / 2, y = r.top + r.height / 2;
+      // NEITHER elementFromPoint NOR contains() CROSSES A SHADOW BOUNDARY, and the two together
+      // hid the very component this was trying to click. For a point over shadow content
+      // elementFromPoint returns the shadow HOST, and host.contains(itsOwnShadowChild) is false,
+      // so a button inside a web component looked like a foreign element sitting on the target:
+      // the host was taken for an overlay and given visibility:hidden — which hid the button too.
+      // The click then "succeeded" through the DOM-click fallback and said so, while everything
+      // afterwards saw an invisible component, so the damage surfaced one call later as a field
+      // that could not be filled. Every control on a component-framework page (YouTube, Salesforce
+      // Lightning, anything built on Lit, Polymer or Stencil) went that way.
+      //
+      // So descend through open shadow roots to the element actually under the point, and compare
+      // ancestry through HOSTS as well as parents. `climb` is that composed walk, and the
+      // fixed/sticky search needs it too: a component-based cookie bar keeps its position on the
+      // host, which parentElement alone can never reach from inside the shadow tree.
+      const climb = (el) => { const out = []; for (let n = el; n; n = n.parentNode || n.host || null) out.push(n); return out; };
+      let hit = document.elementFromPoint(x, y);
+      while (hit && hit.shadowRoot) {
+        const inner = hit.shadowRoot.elementFromPoint(x, y);
+        if (!inner || inner === hit) break;
+        hit = inner;
+      }
+      if (!hit || target === hit || target.contains(hit) || climb(target).includes(hit)) return null;
       let layer = hit;
-      for (let n = hit; n && n !== document.body; n = n.parentElement) {
+      for (const n of climb(hit)) {
+        if (n === document.body) break;
+        if (n.nodeType !== 1) continue; // a ShadowRoot on the way out has no style of its own
         const pos = getComputedStyle(n).position;
         if (pos === "fixed" || pos === "sticky") { layer = n; break; }
       }
       const say = (el) => `"${(el.innerText || el.getAttribute("aria-label") || el.tagName).replace(/\s+/g, " ").trim().slice(0, 60)}"`;
-      const dismiss = [...layer.querySelectorAll('button, a, [role="button"]')].find((b) =>
+      // A CONSENT BAR THAT IS ITSELF A WEB COMPONENT kept its Accept button inside the host's own
+      // shadow root, where querySelectorAll cannot see it. So the polite path — press the button
+      // the site put there — was skipped and the bar was merely hidden instead. Nothing LOOKED
+      // broken, because hiding does clear the path; but the consent was never given, so the site
+      // is free to serve the bar again on the next navigation and the run fights it on every
+      // single page, hiding a new copy each time. Same descent as the snapshot's walker, scoped
+      // to this layer, and descendants-only as querySelectorAll was: the layer is never its own
+      // dismiss button.
+      const clickable = [];
+      const reach = (el) => {
+        if (el.matches('button, a, [role="button"]')) clickable.push(el);
+        if (el.shadowRoot) for (const c of el.shadowRoot.children) reach(c);
+        for (const c of el.children) reach(c);
+      };
+      if (layer.shadowRoot) for (const c of layer.shadowRoot.children) reach(c);
+      for (const c of layer.children) reach(c);
+      const dismiss = clickable.find((b) =>
         /^(accept( all)?( cookies)?|agree|i agree|got it|ok(ay)?|close|dismiss|no,? thanks|reject( all)?|decline|continue without accepting|×|✕|x)$/i.test((b.innerText || b.getAttribute("aria-label") || "").trim()));
       if (dismiss) { dismiss.click(); return `pressed ${say(dismiss)} on an overlay ${say(layer)}`; }
       const what = say(layer); // before hiding: a hidden element has no innerText

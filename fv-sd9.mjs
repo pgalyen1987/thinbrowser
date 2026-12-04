@@ -1,0 +1,13 @@
+import { chromium } from "playwright";
+const b = await chromium.connectOverCDP("http://127.0.0.1:9222");
+const pages=[]; for(const c of b.contexts()) for(const p of c.pages()) pages.push(p);
+const page = pages.find(p=>p.url().includes("fiverr.com"));
+await page.mouse.click(504,437);
+await page.waitForTimeout(1200);
+await page.keyboard.press("ArrowDown");
+await page.waitForTimeout(2500);
+await page.screenshot({path:"/home/me/agent-browser/fv-sd9.png"});
+const t=(await page.evaluate(()=>document.body.innerText||"")).replace(/\s+/g," ");
+const i=t.indexOf("Service type");
+console.log(t.slice(i,i+400));
+await b.close();

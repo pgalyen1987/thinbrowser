@@ -1,0 +1,43 @@
+<!doctype html><html><head><meta charset="utf-8">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wght@600;700&family=DM+Sans:wght@400;500&display=swap" rel="stylesheet">
+<style>
+  *{margin:0;padding:0;box-sizing:border-box}
+  html,body{width:1270px;height:760px;overflow:hidden}
+  body{background:#1a1a2e;font-family:'DM Sans',system-ui,sans-serif;position:relative}
+  body::after{content:'';position:absolute;inset:0;pointer-events:none;
+       background:radial-gradient(60% 55% at 76% 48%, rgba(94,234,212,.10), transparent 70%)}
+  .eyebrow{font-weight:500;font-size:13px;letter-spacing:.15em;text-transform:uppercase;
+       color:#5eead4;margin-bottom:22px}
+  h1{font-family:'Archivo',sans-serif;font-weight:700;line-height:1.08;
+       letter-spacing:-.018em;color:#fff}
+  p{line-height:1.58;color:rgba(255,255,255,.60)}
+  .vis{position:relative;z-index:1;display:flex;gap:28px}
+  .vis img{display:block;border-radius:10px;
+       box-shadow:0 34px 60px -24px rgba(0,0,0,.75), 0 2px 0 rgba(255,255,255,.05) inset}
+  .arrow{color:rgba(255,255,255,.40);font-size:30px;font-family:'Archivo',sans-serif;align-self:center}
+
+  /* side-by-side: text left, one tall visual right (phi split) */
+  body.side{display:flex;align-items:center;gap:48px;padding:0 72px}
+  body.side .txt{flex:1;min-width:0;position:relative;z-index:1}
+  body.side h1{font-size:52px;max-width:600px}
+  body.side p{font-size:19px;margin-top:21px;max-width:530px}
+  body.side .vis{align-items:center}
+  body.side .vis img{width:430px}
+
+  /* stacked: headline across the top, two big visuals below */
+  body.stack{display:flex;flex-direction:column;padding:52px 72px 56px}
+  body.stack .txt{position:relative;z-index:1}
+  body.stack h1{font-size:44px}
+  body.stack p{font-size:18px;margin-top:14px;max-width:720px}
+  body.stack .vis{margin-top:30px;flex:1;min-height:0;align-items:flex-start;justify-content:center}
+  body.stack .vis img{height:100%;width:auto}
+</style></head><body class="side">
+  <div class="txt">
+    <div class="eyebrow" id="eyebrow"></div>
+    <h1 id="head"></h1>
+    <p id="sub"></p>
+  </div>
+  <div class="vis" id="vis"></div>
+</body></html>

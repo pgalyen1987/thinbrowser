@@ -1,0 +1,30 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Shadow host</title>
+<h1>Shadow host</h1>
+
+<!-- a control in the ordinary light DOM, for contrast: this one was always visible -->
+<button id="light">Light button</button>
+
+<!-- a web component. Everything an agent needs to drive is inside its OPEN shadow root, which is
+     how most component-framework sites (YouTube, Salesforce Lightning, Lit/Polymer/Stencil design
+     systems) are built. querySelectorAll does not descend into it. -->
+<my-panel></my-panel>
+
+<p id="msg"></p>
+
+<script>
+  class MyPanel extends HTMLElement {
+    constructor() {
+      super();
+      const r = this.attachShadow({ mode: "open" });
+      r.innerHTML = `
+        <label>Code <input type="text" name="code"></label>
+        <button id="go">Run in shadow</button>`;
+      r.getElementById("go").addEventListener("click", () => {
+        document.getElementById("msg").textContent = "shadow button clicked";
+      });
+    }
+  }
+  customElements.define("my-panel", MyPanel);
+</script>

@@ -1,0 +1,41 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Consent bar as a web component</title>
+<style>
+  /* THE POSITION IS ON THE HOST, which is the real-world shape and the thing `climb` has to
+     reach: from inside the shadow tree, parentElement alone never gets here. */
+  cookie-bar { position: fixed; inset: 0; z-index: 99; background: #222; }
+  main { padding: 40px }
+</style>
+
+<h1>Consent bar as a web component</h1>
+<main><button id="go">Continue</button></main>
+<p id="msg"></p>
+
+<cookie-bar></cookie-bar>
+
+<script>
+  class CookieBar extends HTMLElement {
+    constructor() {
+      super();
+      const r = this.attachShadow({ mode: "open" });
+      // The button the site provides lives in the host's own shadow root, where querySelectorAll
+      // cannot see it. Pressing THIS is the polite path; hiding the bar instead leaves the consent
+      // ungiven and the bar free to come back on the next navigation.
+      r.innerHTML = `
+        <div style="padding:20px;color:#fff">
+          We use cookies.
+          <button id="ok">Accept all</button>
+        </div>`;
+      r.getElementById("ok").addEventListener("click", () => {
+        document.getElementById("msg").textContent = "consent given";
+        this.remove();
+      });
+    }
+  }
+  customElements.define("cookie-bar", CookieBar);
+
+  document.getElementById("go").addEventListener("click", () => {
+    document.getElementById("msg").textContent += " continued";
+  });
+</script>

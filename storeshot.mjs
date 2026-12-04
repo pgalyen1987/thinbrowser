@@ -1,0 +1,18 @@
+import { chromium } from 'playwright';
+const DIR='/home/me/boss/work/phuzzles-mkt/ad';
+const out=process.argv[2];
+const cfg=process.argv[3] ? JSON.parse(process.argv[3]) : null;
+const b=await chromium.launch({headless:true,args:['--no-sandbox']});
+const ctx=await b.newContext({viewport:{width:1080,height:1920},deviceScaleFactor:1});
+const p=await ctx.newPage();
+if (cfg) await p.addInitScript(c => { window.SHOT_CFG = c; }, cfg);
+await p.goto('file://'+DIR+'/storeshot.html',{waitUntil:'load'});
+await p.evaluate(()=>document.fonts.ready);
+await p.waitForFunction(()=>[...document.images].every(i=>i.complete&&i.naturalWidth>0));
+await p.waitForTimeout(400);
+const m=await p.evaluate(()=>{const r=e=>{const b=e.getBoundingClientRect();return{t:Math.round(b.top),b:Math.round(b.bottom)}};
+  return {img:r(document.getElementById('i')), font:getComputedStyle(document.getElementById('h')).fontFamily};});
+console.log(JSON.stringify(m));
+if(m.img.b>1920) throw new Error('screenshot overflows the frame: '+JSON.stringify(m.img));
+if(!/Archivo/.test(m.font)) throw new Error('Archivo did not load');
+await p.screenshot({path:out}); await b.close(); console.log('wrote',out);

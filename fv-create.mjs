@@ -1,0 +1,13 @@
+import { chromium } from "playwright";
+const b = await chromium.connectOverCDP("http://127.0.0.1:9222");
+const pages=[]; for(const c of b.contexts()) for(const p of c.pages()) pages.push(p);
+const page = pages.find(p=>p.url().includes("fiverr.com"));
+await page.goto("https://www.fiverr.com/users/rebel_studios_/manage_gigs",{waitUntil:"domcontentloaded",timeout:45000});
+await page.waitForTimeout(5000);
+console.log("landed:",page.url());
+const t=(await page.evaluate(()=>document.body.innerText||"")).replace(/\s+/g," ");
+console.log("text:",t.slice(0,400));
+const btns = await page.evaluate(()=>Array.from(document.querySelectorAll("a,button")).map(e=>({t:(e.innerText||"").trim().slice(0,36),h:e.getAttribute("href")||""})).filter(x=>/create|new gig|add/i.test(x.t)).slice(0,10));
+console.log("create buttons:",JSON.stringify(btns));
+await page.screenshot({path:"/home/me/agent-browser/fv-manage.png"});
+await b.close();

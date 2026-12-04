@@ -1,0 +1,12 @@
+import { chromium } from "playwright";
+const b = await chromium.connectOverCDP("http://127.0.0.1:9222");
+const pages=[]; for(const c of b.contexts()) for(const p of c.pages()) pages.push(p);
+const page = pages.find(p=>p.url().includes("fiverr.com"));
+await page.goto("https://www.fiverr.com/users/rebel_studios_/manage_gigs/build-or-fix-a-custom-woocommerce-plugin/edit?wizard=0&tab=general",{waitUntil:"domcontentloaded",timeout:60000});
+await page.waitForTimeout(9000);
+const t=(await page.evaluate(()=>document.body.innerText||"")).replace(/\s+/g," ");
+console.log("blocked:",/human touch|PXCR/i.test(t));
+console.log("oops:",/issue with managing your Gig/i.test(t));
+const i=t.indexOf("Category");
+console.log(t.slice(i,i+200));
+await b.close();

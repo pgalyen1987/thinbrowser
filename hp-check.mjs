@@ -1,0 +1,12 @@
+import { chromium } from "playwright";
+const b = await chromium.connectOverCDP("http://127.0.0.1:9335",{timeout:60000});
+const ctx=b.contexts()[0];
+const page = await ctx.newPage();
+await page.goto("https://dashboard.hackenproof.com/user/payments",{waitUntil:"domcontentloaded",timeout:60000});
+await page.waitForTimeout(9000);
+console.log("url:",page.url());
+const t=(await page.evaluate(()=>document.body.innerText||"")).replace(/\s+/g," ");
+console.log("signed-in?", !/sign in|log in|login/i.test(t.slice(0,400)));
+console.log("text:", t.slice(0,900));
+await page.screenshot({path:"/home/me/agent-browser/hp.png"});
+await b.close();

@@ -141,7 +141,29 @@ export function collect({ limit = 60, find = "", scope = "", maxText = 400 } = {
   const lines = [];
   let shown = 0, hidden = 0, currentBox = null;
   const inView = (el) => { const r = el.getBoundingClientRect(); return r.bottom > 0 && r.top < innerHeight; };
-  const nodes = [...root.querySelectorAll(`h1, h2, h3, ${INTERACTIVE}`)];
+  // QUERYSELECTORALL STOPS AT A SHADOW BOUNDARY, and most component-framework sites keep the
+  // controls you actually want to drive inside an open shadow root — YouTube, large parts of
+  // Google's own apps, Salesforce Lightning, and anything built on Lit, Polymer or Stencil. The
+  // snapshot therefore described a page that looked half-empty: the one button that mattered was
+  // not listed, got no ref, and so could not be addressed. Worse than a missing line, it read as
+  // "this control does not exist", which is indistinguishable from a page that failed to render.
+  //
+  // So walk the tree instead, stepping into each OPEN shadowRoot at its host's position, which
+  // keeps shadow content in document order where a reader expects it. Descendants only, like
+  // querySelectorAll: the scope element itself is never a match.
+  //
+  // A CLOSED root returns null from .shadowRoot and nothing — not this, not Playwright, not
+  // querySelectorAll — can reach inside it. That is an inherent limit of the web platform and is
+  // left as one rather than papered over; test/shadow.test.mjs pins that it stays honest.
+  const SEL = `h1, h2, h3, ${INTERACTIVE}`;
+  const nodes = [];
+  const descend = (el) => {
+    if (el.matches(SEL)) nodes.push(el);
+    if (el.shadowRoot) for (const c of el.shadowRoot.children) descend(c);
+    for (const c of el.children) descend(c);
+  };
+  if (root.shadowRoot) for (const c of root.shadowRoot.children) descend(c);
+  for (const c of root.children) descend(c);
   // over the limit: keep what's on screen and in main content, drop repeated nav/footer links
   const all = nodes.filter(visible);
   const interactive = all.filter((el) => !/^H[1-3]$/.test(el.tagName));
