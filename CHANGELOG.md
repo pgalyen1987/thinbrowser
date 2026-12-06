@@ -3,6 +3,27 @@
 Every entry says what was wrong, because that is the useful half. Numbers are from
 `npm run bench` on the day, against the snapshot Playwright's MCP server sends.
 
+## 0.11.0 (2026-12-06)
+
+Two escape hatches a live bug-bounty session kept reaching for and not finding.
+
+- **`type` -- real per-key typing.** `fill` sets a value and fires one input event: right and fast
+  for almost every field. But a masked input, a search box that reacts only to keypresses, or a
+  submit button gated on genuine keydown/keyup events needs the keys pressed one at a time, and
+  there was no way to ask for that short of a `press` per character. `type` does it with
+  `pressSequentially`, clears the field first (unless `clear:false`), and presses Enter on `submit`.
+  `fill` is unchanged and stays the default -- `type` is slower (a round of events per character),
+  for the minority of fields `fill` can't satisfy. Also a `steps` action.
+- **`cdp` -- raw Chrome DevTools Protocol.** `inspect`, `metrics`, `console`, `network` and
+  `request` are curated views; everything else DevTools can do had no door -- so getting, say, the
+  accessibility tree or a geolocation override meant it couldn't be done at all. `cdp` sends any CDP
+  method with its params (Network.*, DOM.*, CSS.*, Emulation.*, Debugger.*, Accessibility.*,
+  Runtime.*) and returns the raw result. The session is per page and kept alive, so a domain you
+  enable stays enabled. Command/response only -- it does not stream CDP events (use network/console
+  for those). Chromium only.
+
+Both are covered in `test/type-cdp.test.mjs`, which skips loudly where Chromium cannot launch.
+
 ## 0.10.0 (2026-11-03)
 
 Web components. Both faults have a test in `test/shadow.test.mjs` that failed before the fix, on a

@@ -1093,6 +1093,31 @@ export async function fill(target, value, { submit = false, fields = null } = {}
   return after(p, before, [`filled ${what} and pressed Enter`]);
 }
 
+/**
+ * Type with REAL per-key keystrokes, for the fields `fill` cannot satisfy. `fill` sets the value
+ * and fires one input event, which is right for almost everything and far faster; but a masked
+ * input, a search box that reacts only to keypresses, or a submit button that stays disabled until
+ * it has seen genuine keydown/keyup events needs the keys pressed one at a time. Clears the field
+ * first (unless clear:false) so the keystrokes replace rather than append, and presses Enter after
+ * when submit is set.
+ */
+export async function type(target, text, { submit = false, clear = true, delay = 25 } = {}) {
+  if (target == null || target === "") return "type needs a target and text";
+  if (text == null) return `type needs text; nothing was typed into ${JSON.stringify(target)}`;
+  const p = await session();
+  const loc = await locateOrExplain(target);
+  if (!loc) return `no visible field matches ${JSON.stringify(target)}${missNote()}`;
+  await clearPath(p, loc);
+  await loc.click({ timeout: 5000 }).catch(() => {});
+  if (clear) await loc.fill("").catch(() => {});
+  await loc.pressSequentially(String(text), { delay });
+  const what = await describe(loc);
+  if (!submit) return `typed into ${what}`;
+  const before = p.url();
+  await loc.press("Enter");
+  return after(p, before, [`typed into ${what} and pressed Enter`]);
+}
+
 /** Read one key from the creds store. The value goes to the page and nowhere else. */
 function secretValue(key) {
   const raw = readFileSync(CREDS, "utf8");
@@ -1429,6 +1454,30 @@ export async function request(method, url, { headers = {}, body } = {}) {
   return `${opts.method} ${url}\n→ ${r.status()} ${r.statusText() || ""}\n${hdrLines}\n\n${bodyOut}`.trim();
 }
 
+// RAW DEVTOOLS. Everything else here is a curated view of the browser; this is the escape hatch to
+// the Chrome DevTools Protocol itself. Send any CDP method with its params and read the raw result
+// -- Network.*, DOM.*, CSS.*, Emulation.*, Debugger.*, Accessibility.*, Runtime.*. The session is
+// per page and kept alive in a WeakMap, so a domain enabled on one call is still enabled on the
+// next. Command/response only: it does not stream CDP events (use network/console/the logs for
+// those). Chromium only -- newCDPSession speaks the DevTools protocol, which Firefox and WebKit do not.
+const cdpSessions = new WeakMap();
+export async function cdp(method, params = {}) {
+  if (!method || typeof method !== "string" || !method.includes(".")) {
+    return 'cdp needs a method like "Network.enable", "DOM.getDocument" or "Runtime.evaluate"';
+  }
+  const p = await session();
+  let s = cdpSessions.get(p);
+  if (!s) {
+    try { s = await p.context().newCDPSession(p); cdpSessions.set(p, s); }
+    catch (e) { return `cdp needs Chromium (newCDPSession failed: ${String(e.message).split("\n")[0]})`; }
+  }
+  let res;
+  try { res = await s.send(method, params || {}); }
+  catch (e) { return `cdp ${method} failed: ${String(e.message).split("\n")[0]}`; }
+  const out = JSON.stringify(res) ?? "undefined";
+  return `${method} ->\n${out.length > 4000 ? out.slice(0, 4000) + `\n...(${out.length} bytes total)` : out}`;
+}
+
 /**
  * SEVERAL ACTIONS, ONE CALL. A five-step flow (open, fill, pick, submit, wait) cost five round-trips,
  * and the round-trip is the slow part, not the browser. A reader asked for exactly this on
@@ -1449,6 +1498,7 @@ async function runStep(s) {
     case "open": return open(s.url);
     case "click": return click(s.target, { snap: false, confirm: s.confirm });
     case "fill": return fill(s.target, s.value, { submit: s.submit, fields: s.fields });
+    case "type": return type(s.target, s.value, { submit: s.submit, clear: s.clear, delay: s.delay });
     case "fill_secret": return fillSecret(s.target, s.key);
     case "select": return select(s.target, s.option);
     case "upload": return upload(s.target, s.paths || []);

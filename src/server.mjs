@@ -90,6 +90,12 @@ server.registerTool("fill_secret", {
   inputSchema: { target, key: z.string() },
 }, safe(({ target: t, key }) => b.fillSecret(t, key)));
 
+server.registerTool("type", {
+  description: "Type into a field with REAL per-key keystrokes (keydown/keypress/input/keyup) -- for the fields `fill` can't satisfy: masked inputs, boxes that react only to keypresses, and submit buttons that stay disabled until they see genuine typing. Clears the field first unless clear:false; submit presses Enter after. Slower than `fill` (events per character), so reach for it only when `fill` leaves the field or its button unresponsive.",
+  inputSchema: { target, text: z.string(), submit: z.boolean().optional(), clear: z.boolean().optional().describe("clear the field before typing (default true)"), delay: z.number().optional().describe("ms between keystrokes (default 25)") },
+}, safe(({ target: t, text, submit, clear, delay }) => b.type(t, text, { submit, clear, delay })));
+
+
 server.registerTool("select", {
   description: "Pick an option in a select, by its visible label (or value).",
   inputSchema: { target, option: z.string() },
@@ -112,10 +118,11 @@ server.registerTool("wait", {
 
 // Several actions in one call: the round-trip, not the browser, is what makes a flow slow.
 const step = z.object({
-  do: z.enum(["open", "click", "fill", "fill_secret", "select", "upload", "press", "wait", "next", "back", "tabs", "js", "read", "snapshot"]),
+  do: z.enum(["open", "click", "fill", "fill_secret", "type", "select", "upload", "press", "wait", "next", "back", "tabs", "js", "read", "snapshot"]),
   url: z.string().optional(), target: z.string().optional(), value: z.string().optional(),
   fields: z.array(z.object({ target: z.string(), value: z.string() })).optional(), submit: z.boolean().optional(),
   key: z.string().optional().describe("press: the key; fill_secret: the credential's name"),
+  text: z.string().optional(), clear: z.boolean().optional(), delay: z.number().optional(),
   option: z.string().optional(), paths: z.array(z.string()).optional(), confirm: z.boolean().optional(),
   seconds: z.number().optional(), gone: z.boolean().optional(), to: z.string().optional(),
   code: z.string().optional(), find: z.string().optional(), scope: z.string().optional(),
@@ -176,6 +183,12 @@ server.registerTool("request", {
   description: "The repeater: send an HTTP request (method, url, headers, body) using the browser's current session and cookies, and return the raw response — status, headers, body. Replay or tweak a request and read exactly what the server returns, without going through the DOM. For endpoints you are authorised to test.",
   inputSchema: { url: z.string(), method: z.string().optional(), headers: z.record(z.string()).optional(), body: z.string().optional() },
 }, safe(({ url, method, headers, body }) => b.request(method, url, { headers, body })));
+
+server.registerTool("cdp", {
+  description: "Raw Chrome DevTools Protocol: send any CDP method with its params and get the raw JSON result -- the escape hatch to everything DevTools does that the curated tools (inspect, metrics, console, network, request) don't. Examples: Network.enable, DOM.getDocument, CSS.getComputedStyleForNode, Emulation.setGeolocationOverride, Accessibility.getFullAXTree, Runtime.evaluate. The session is per-page and persistent, so a domain you enable stays enabled. Chromium only; command/response (it does not stream CDP events -- use network/console for those). For pages you are authorised to test.",
+  inputSchema: { method: z.string(), params: z.record(z.any()).optional() },
+}, safe(({ method, params }) => b.cdp(method, params || {})));
+
 
 server.registerTool("solve", {
   description: "A bot wall is blocking the page: reopen it in a VISIBLE window so the person at the keyboard can clear the challenge themselves, then carry on. The profile is persistent, so later runs go straight through. This does not defeat or spoof anything — it asks the human who is already there.",
