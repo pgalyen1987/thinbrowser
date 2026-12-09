@@ -5,6 +5,11 @@
 # nobody re-checks quietly becomes a lie, so the benchmark runs weekly and prints its table into
 # the job summary. It does not fail the build on a moved number (a Wikipedia edit is not a
 # regression), it just makes the drift visible where someone will see it.
+# PINNED TO ubuntu-24.04, NOT ubuntu-latest. GitHub rolled ubuntu-latest forward to 26.04 and
+# Playwright 1.57 cannot install browser dependencies there: `playwright install --with-deps` exits
+# 1 with "Playwright does not support chromium on ubuntu26.04-x64" before a single test runs. Every
+# job had failed that way since 2026-11-09 -- red CI that said nothing about the code, which is
+# worse than no CI because it teaches you to ignore the light. Unpin when Playwright supports 26.04.
 name: test
 
 on:
@@ -17,7 +22,7 @@ on:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     strategy:
       fail-fast: false # one engine failing should not hide the state of the others
       matrix:
@@ -46,7 +51,7 @@ jobs:
   # interesting question there is whether cli/webkit-deps.mjs still works — that script exists for
   # distros where Playwright's own installer fails, and it can rot silently.
   webkit:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -66,7 +71,7 @@ jobs:
     # Only on the schedule and by hand: it drives five live public pages, and doing that on every
     # push would be rude to them and slow for us.
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
