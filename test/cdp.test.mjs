@@ -35,6 +35,12 @@ before(async () => {
   await theirPage.goto(fixture);   // a tab of "theirs", open before we arrive
   process.env.TB_CDP = String(PORT);
   delete process.env.TB_EPHEMERAL; // attaching ignores it, but keep the intent explicit
+  // AND SAY SO TO THE MODULE. The comment above has always claimed this file needs a Chromium
+  // however TB_BROWSER is set, but browser.mjs reads TB_BROWSER once at import -- so on the
+  // firefox job every test here launched Firefox, declined to attach (correctly: CDP is a Chromium
+  // protocol) and failed. Seven red tests about attaching, on a run where attaching was never
+  // attempted. The engine under test is not the subject of this file.
+  process.env.TB_BROWSER = "chromium";
   ab = await import("../src/browser.mjs");
 });
 

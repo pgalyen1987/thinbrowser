@@ -43,8 +43,14 @@ test("type submit presses Enter", async (t) => {
   assert.match(out, /pressed Enter/);
 });
 
+// The cdp tool speaks the DevTools protocol, so it is Chromium-only BY DESIGN and says so politely
+// on another engine. These two asserted the success text whatever the engine, which turned that
+// correct refusal into two red tests on every Firefox and WebKit run.
+const notChromium = (process.env.TB_BROWSER || "chromium").toLowerCase() !== "chromium";
+
 test("cdp sends a raw method and returns the result", async (t) => {
   if (skip) return t.skip("no browser");
+  if (notChromium) return t.skip("cdp is Chromium-only: the DevTools protocol is Chromium's");
   const out = await b.cdp("Browser.getVersion");
   assert.match(out, /Browser\.getVersion ->/);
   assert.match(out, /product/i);
@@ -52,6 +58,7 @@ test("cdp sends a raw method and returns the result", async (t) => {
 
 test("cdp passes params through", async (t) => {
   if (skip) return t.skip("no browser");
+  if (notChromium) return t.skip("cdp is Chromium-only: the DevTools protocol is Chromium's");
   const out = await b.cdp("Runtime.evaluate", { expression: "6*7", returnByValue: true });
   assert.match(out, /\b42\b/);
 });

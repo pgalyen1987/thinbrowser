@@ -2,8 +2,8 @@
 // rather than throwing on the first surprise. Targets are refs from a snapshot ("e12") or a short
 // description: 'button "Next"', 'link Pricing', or plain text.
 import { chromium, firefox, webkit } from "playwright";
-import { existsSync, readFileSync, realpathSync } from "node:fs";
-import { writeFile, mkdir } from "node:fs/promises";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { writeFile, mkdir, copyFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -49,8 +49,117 @@ const DOWNLOAD_DIR = process.env.TB_DOWNLOADS || join(homedir(), ".cache/thinbro
 // Set it to a port or a full URL. The browser has to have been started with the matching flag:
 //   google-chrome --remote-debugging-port=9224
 // cli/attach.mjs did this for one-off scripts; this makes every tool work the same way.
-const CDP = process.env.TB_CDP ? (/^\d+$/.test(process.env.TB_CDP)
-  ? `http://127.0.0.1:${process.env.TB_CDP}` : process.env.TB_CDP) : null;
+// TB_CDP=auto FINDS the port instead of being told it, and the stale port is the expensive bug.
+// This workspace ran for weeks with TB_CDP=9222 configured while Chrome listened on 9224: every
+// attach failed, every session fell back to this tool's own signed-out profile, and the only
+// warning went to stderr, where no agent reads. Google's sign-in then refused that fallback
+// browser for looking automated, and the conclusion drawn was "Google blocks automation" rather
+// than "the port is wrong" -- measured 2026-12-08, after months of work done signed out. A number
+// nobody has to keep in sync cannot go stale, so prefer auto to a literal port.
+const CDP_AUTO = /^auto$/i.test(process.env.TB_CDP || "");
+// The ports a browser started for debugging actually uses: Chrome's own default first.
+const CDP_PORTS = [9222, 9224, 9333];
+const CDP = CDP_AUTO ? "auto" : (process.env.TB_CDP ? (/^\d+$/.test(process.env.TB_CDP)
+  ? `http://127.0.0.1:${process.env.TB_CDP}` : process.env.TB_CDP) : null);
+
+/**
+ * Which of the usual debugging ports has a browser behind it.
+ *
+ * /json/version is the DevTools endpoint every Chromium answers and nothing else does, so this
+ * distinguishes "a browser is listening" from "something is listening", which matters: a dev server
+ * on 9222 would otherwise be attached to and fail with a protocol error instead of being skipped.
+ */
+async function findCdp() {
+  for (const port of CDP_PORTS) {
+    const url = `http://127.0.0.1:${port}`;
+    try {
+      const r = await fetch(`${url}/json/version`, { signal: AbortSignal.timeout(500) });
+      if (!r.ok) continue;
+      const v = await r.json().catch(() => ({}));
+      if (v && (v.Browser || v.webSocketDebuggerUrl)) return { url, browser: v.Browser || "a browser" };
+    } catch { /* nothing there, or not a browser; try the next */ }
+  }
+  return null;
+}
+
+// FIREFOX CANNOT BE ATTACHED TO. connectOverCDP speaks the DevTools protocol and Playwright's
+// Firefox build does not, so the Chromium trick -- drive the browser the owner is already signed
+// into -- has no Firefox equivalent, and TB_BROWSER=firefox meant a browser that could reach
+// nothing behind a login. What Firefox does have is a profile on disk, and the session lives in it:
+// 995 cookies across 209 hosts in this machine's own, measured 2026-12-08.
+//
+// So TB_FIREFOX_PROFILE names a real profile (a name from profiles.ini, or a path) and we start
+// Firefox on a COPY of the session in it. A copy, and that is not timidity: Firefox holds an
+// exclusive lock on a profile directory, so a live one cannot be opened at all, and opening the
+// owner's profile while Firefox is shut would put this tool's writes in the browser they use.
+const FF_PROFILE = process.env.TB_FIREFOX_PROFILE || null;
+// Cookies, the key material that decrypts saved logins, site permissions, and localStorage. NOT
+// prefs.js -- it would fight the preferences Playwright sets -- and not the 700MB of cache around
+// them. The -wal and -shm sidecars come too: without them a copied SQLite jar can read back as the
+// state before the owner's last few sign-ins.
+const FF_SESSION = ["cookies.sqlite", "cookies.sqlite-wal", "cookies.sqlite-shm",
+  "key4.db", "cert9.db", "logins.json", "permissions.sqlite",
+  "webappsstore.sqlite", "webappsstore.sqlite-wal", "webappsstore.sqlite-shm"];
+
+/** A profile name from profiles.ini, or a path, as a directory on disk. */
+function firefoxProfileDir(want) {
+  if (existsSync(want)) return want;
+  const root = join(homedir(), ".mozilla/firefox");
+  const ini = join(root, "profiles.ini");
+  if (!existsSync(ini)) return null;
+  const blocks = readFileSync(ini, "utf8").split(/^\[/m).map((b) => "[" + b);
+  const field = (b, k) => (b.match(new RegExp(`^${k}=(.*)$`, "mi")) || [])[1]?.trim();
+  const profiles = blocks.filter((b) => /^\[Profile\d+/i.test(b));
+  const dirOf = (b) => {
+    const p = field(b, "Path");
+    if (!p) return null;
+    const d = field(b, "IsRelative") === "0" ? p : join(root, p);
+    return existsSync(d) ? d : null;
+  };
+  // "default" has to mean the profile Firefox would ACTUALLY open, which is not always the one
+  // flagged Default=1. On this machine profiles.ini flags an empty 8KB profile while the ESR
+  // install pins a different one -- and the pinned one is the 725MB profile with the logins in it.
+  // An [Install...] block wins for that reason: it is what a channel pins.
+  if (/^default$/i.test(want)) {
+    const install = blocks.find((b) => /^\[Install/i.test(b));
+    const pinned = install && field(install, "Default");
+    if (pinned) { const d = join(root, pinned); if (existsSync(d)) return d; }
+    const flagged = profiles.find((b) => field(b, "Default") === "1");
+    return (flagged && dirOf(flagged)) || null;
+  }
+  for (const b of profiles) {
+    const p = field(b, "Path");
+    if (p && (field(b, "Name") === want || p === want || p.split("/").pop() === want)) {
+      const d = dirOf(b);
+      if (d) return d;
+    }
+  }
+  return null;
+}
+
+/**
+ * The session files of a real Firefox profile, in a profile of ours.
+ *
+ * Re-copied when the source cookie jar is newer than the copy, so signing in to something in
+ * Firefox carries over by itself. Nobody has to remember a refresh step, which is the only reason
+ * a cache like this stays true -- a copy that goes stale silently is the TB_CDP bug again.
+ */
+async function firefoxProfileCopy(src) {
+  const dest = `${PROFILE}-firefox-from-${src.split("/").filter(Boolean).pop()}`;
+  await mkdir(dest, { recursive: true });
+  const srcJar = join(src, "cookies.sqlite"), destJar = join(dest, "cookies.sqlite");
+  if (existsSync(destJar) && existsSync(srcJar)
+      && statSync(destJar).mtimeMs >= statSync(srcJar).mtimeMs) {
+    return { dest, copied: 0, reused: true };
+  }
+  let copied = 0;
+  for (const f of FF_SESSION) {
+    const from = join(src, f);
+    if (!existsSync(from)) continue;
+    try { await copyFile(from, join(dest, f)); copied++; } catch { /* a locked sidecar is not fatal */ }
+  }
+  return { dest, copied, reused: false };
+}
 let attached = false; // when true, close() detaches and leaves the owner's browser running
 const downloaded = [];
 const claimed = new Set(); // download paths handed out, so two at once never share one
@@ -69,11 +178,45 @@ let reqCount = 0; // monotonic: settle uses it to tell whether the page has fetc
 // otherwise grow these without limit over a long session, and cleared on navigation so
 // "errors on this page" means THIS page rather than everything since the server started.
 const LOG_CAP = { console: 200, network: 400 };
+// HOW MANY CHILD FRAMES ANY TOOL WILL CONSIDER, and it has to be the same number in every one of
+// them or the tools disagree about which frames exist: a ref no snapshot printed cannot be
+// resolved, and a locate that searched a 20th frame would spend five queries a frame looking for
+// something nothing can name. An ad-heavy page carries dozens; past a handful they are not the page.
+const FRAME_CAP = 8;
 let consoleLog = [];
 let netLog = [];
 // Request object -> its log entry, so an outcome can be filled in later. Weak: when Playwright
 // drops the Request, the mapping goes with it.
 let netIndex = new WeakMap();
+// WHAT THE CALLER CANNOT SEE AND HAS TO KNOW: that an attach failed, that this is a throwaway
+// signed-out profile, that Firefox is running on a copy of someone's logins. All of it used to go
+// to console.error alone -- the MCP server's stderr, which no agent reads -- so a session that was
+// signed out looked exactly like one that was not, in every reply, for as long as it lasted.
+// Drained into the first reply after a session is built, the same way dialogs are.
+let sessionNotes = [];
+export const takeSessionNotes = () => sessionNotes.splice(0);
+function note(s) {
+  const line = `thinbrowser: ${s}`;
+  sessionNotes.push(line);
+  console.error(line); // still on stderr, for whoever is reading the server's log
+}
+
+/**
+ * A launch failure that names its own fix.
+ *
+ * A Firefox that crashes leaves a `lock` symlink pointing at a process id -- inside PLAYWRIGHT'S
+ * install directory, not a profile -- and Playwright validates its dependencies by stat-ing every
+ * file there, so one dead link fails the launch with a bare ENOENT about a file nobody has heard
+ * of. Firefox was unlaunchable on this machine from 2026-10-05 to 2026-12-08 for precisely that,
+ * two months during which the engine looked broken and the error named no remedy. One rm fixed it.
+ */
+function launchHint(e) {
+  const msg = String(e?.message ?? e);
+  const dead = msg.match(/ENOENT[^']*'([^']*\/lock)'/);
+  if (dead) return new Error(`${msg.split("\n")[0]}\nThat is a dead lock symlink left by a browser that crashed, NOT a missing browser. Delete it and this launches again:\n  rm -f ${dead[1]}`);
+  if (/Executable doesn't exist/i.test(msg)) return new Error(`${msg.split("\n")[0]}\nRun: npx playwright install ${ENGINE_NAME}`);
+  return e;
+}
 
 /** A persistent context, so a login made once survives between sessions. Headless unless TB_HEADED=1. */
 export async function session({ fresh = false } = {}) {
@@ -125,21 +268,30 @@ export async function session({ fresh = false } = {}) {
   // instead and was never told. Asking for one engine and silently getting another is worse than
   // not attaching at all; it cost an afternoon on 2026-10-22 trying to reach a Firefox extension.
   if (CDP && ENGINE_NAME !== "chromium") {
-    console.error(`thinbrowser: TB_CDP cannot attach with TB_BROWSER=${ENGINE_NAME} — attaching speaks the DevTools protocol, which only Chromium does.`);
-    console.error(`thinbrowser: using ${ENGINE_NAME}'s own profile: a separate browser, with none of your extensions and none of your logins. Unset TB_BROWSER to attach, or unset TB_CDP to silence this.`);
+    note(`TB_CDP cannot attach with TB_BROWSER=${ENGINE_NAME} — attaching speaks the DevTools protocol, which only Chromium does.`);
+    note(ENGINE_NAME === "firefox"
+      ? `Firefox's route to your logins is TB_FIREFOX_PROFILE, which copies the session out of a real Firefox profile. Without it this is a separate browser, with none of your logins.`
+      : `Using ${ENGINE_NAME}'s own profile: a separate browser, with none of your extensions and none of your logins. Unset TB_BROWSER to attach, or unset TB_CDP to silence this.`);
   }
   if (CDP && ENGINE_NAME === "chromium") {
-    try {
+    let endpoint = CDP, found = null;
+    if (CDP_AUTO) {
+      found = await findCdp();
+      endpoint = found?.url ?? null;
+      if (!endpoint) note(`TB_CDP=auto found no browser on port ${CDP_PORTS.join(", ")}. Start one with --remote-debugging-port=9222, or anything needing a login will appear logged out.`);
+    }
+    if (endpoint) try {
       // Its own page, never one of theirs: navigating a tab out from under someone loses whatever
       // they were doing in it.
-      browser = await chromium.connectOverCDP(CDP);
+      browser = await chromium.connectOverCDP(endpoint);
       ctx = browser.contexts()[0];
-      if (!ctx) throw new Error(`nothing to attach to at ${CDP} — is the browser running with --remote-debugging-port?`);
+      if (!ctx) throw new Error(`nothing to attach to at ${endpoint} — is the browser running with --remote-debugging-port?`);
       attached = true;
+      if (found) note(`attached to ${found.browser} on ${endpoint}, found by TB_CDP=auto.`);
     } catch (e) {
       if (process.env.TB_CDP_STRICT === "1") throw e;
-      console.error(`thinbrowser: could not attach to ${CDP} (${e?.message ?? e}).`);
-      console.error(`thinbrowser: falling back to this tool's OWN browser profile — you are NOT on the owner's signed-in session, so anything needing a login will appear logged out. Start Chrome with --remote-debugging-port=${String(CDP).match(/(\d+)\s*$/)?.[1] ?? "9224"} to attach, or set TB_CDP_STRICT=1 to fail instead of falling back.`);
+      note(`could not attach to ${endpoint} (${String(e?.message ?? e).split("\n")[0]}).`);
+      note(`falling back to this tool's OWN browser profile — you are NOT on the owner's signed-in session, so anything needing a login will appear logged out. Start Chrome with --remote-debugging-port=${String(endpoint).match(/(\d+)\s*$/)?.[1] ?? "9224"}, or set TB_CDP=auto to find the port instead of naming it, or TB_CDP_STRICT=1 to fail rather than fall back.`);
       browser = null; ctx = null; attached = false;
     }
   }
@@ -168,13 +320,47 @@ export async function session({ fresh = false } = {}) {
   }
 
   if (process.env.TB_EPHEMERAL === "1") {
-    browser = await ENGINE.launch({ headless: opts.headless });
+    browser = await ENGINE.launch({ headless: opts.headless }).catch((e) => { throw launchHint(e); });
     ctx = await browser.newContext({ viewport: opts.viewport });
   } else {
     // Each engine gets its own profile directory: they are not interchangeable on disk, and
     // pointing Firefox at a Chromium profile fails in ways that look like a bug in this tool.
-    ctx = await ENGINE.launchPersistentContext(
-      ENGINE_NAME === "chromium" ? PROFILE : `${PROFILE}-${ENGINE_NAME}`, opts);
+    let dir = ENGINE_NAME === "chromium" ? PROFILE : `${PROFILE}-${ENGINE_NAME}`;
+    if (FF_PROFILE && ENGINE_NAME === "firefox") {
+      const real = firefoxProfileDir(FF_PROFILE);
+      if (!real) {
+        note(`TB_FIREFOX_PROFILE=${FF_PROFILE} matches no Firefox profile — looked for that name in ~/.mozilla/firefox/profiles.ini, and for a directory at that path. Running on this tool's own Firefox profile, which has none of your logins.`);
+      } else {
+        const { dest, copied, reused } = await firefoxProfileCopy(real);
+        dir = dest;
+        note(reused
+          ? `Firefox is on a copy of ${real} taken earlier, so its logins are as of that copy. Signing in again in Firefox refreshes it by itself.`
+          : `Firefox is on a copy of ${real} (${copied} session files). Cookies and saved logins come across; a session kept only in localStorage does not, so a site that works that way still looks signed out.`);
+      }
+    }
+    ctx = await ENGINE.launchPersistentContext(dir, opts).catch(async (e) => {
+      // FIREFOX REFUSES A PROFILE THAT IS ALREADY OPEN; Chromium tolerates it. Measured both ways
+      // 2026-12-08, and it is the whole reason the Firefox suite was flaky where the Chromium one
+      // was green: `node --test` runs its files in parallel and they share one profile. The same
+      // collision hits real use -- an overnight block beside an interactive session -- and it
+      // arrived as "Firefox is already running, but is not responding", a message about a browser
+      // the caller never started and cannot go and close.
+      //
+      // So take a numbered profile of our own instead. Numbered rather than per-pid so the
+      // directories are reused instead of accumulating one per run, and said out loud because a
+      // separate profile does not have the logins the shared one does -- which is exactly the kind
+      // of silent substitution that makes a signed-in session look signed out.
+      if (!/already running|has been closed|ProfileInUse|cannot open|in use/i.test(String(e?.message ?? e))) throw launchHint(e);
+      for (let i = 2; i <= 9; i++) {
+        const alt = `${dir}-${i}`;
+        const c = await ENGINE.launchPersistentContext(alt, opts).catch(() => null);
+        if (c) {
+          note(`${ENGINE_NAME} would not open ${dir}: another process has it open. Using ${alt} for this session — a separate profile, so a login made in the other one is not in this one.`);
+          return c;
+        }
+      }
+      throw launchHint(e);
+    });
   }
   page = ctx.pages()[0] || (await ctx.newPage());
   watch(page);
@@ -513,15 +699,37 @@ export async function solve({ seconds = 180 } = {}) {
 export async function read({ chars = 3000, slice = 1, find = "" } = {}) {
   const p = await session();
   if (showsCreds(p)) return CREDS_REFUSAL;
-  const text = await p.evaluate(({ find }) => {
+  // Named, so a child frame can be read with exactly the same rules as the main document. It must
+  // stay free of closure: Playwright serialises it to run in the page.
+  const extract = () => {
     const root = document.querySelector("main, [role=main], article") || document.body;
     const copy = root.cloneNode(true);
     for (const el of copy.querySelectorAll("nav, header, footer, aside, script, style, noscript, [role=navigation], [role=contentinfo], [role=banner]")) el.remove();
     // A contenteditable field fill_secret typed into holds the secret as page text.
     for (const el of copy.querySelectorAll("[data-ab-secret]")) el.textContent = "(secret)";
     return (copy.innerText || "").replace(/\n{3,}/g, "\n\n").replace(/[ \t]+/g, " ").trim();
-  }, { find }).catch(() => "");
-  if (!text) return "no readable text on this page (it may be an app rather than a document — try snapshot)";
+  };
+  let text = await p.evaluate(extract).catch(() => "");
+  // THE MAIN FRAME IS NOT ALWAYS WHERE THE WORDS ARE. An application that lives in an iframe -- an
+  // application form, a checkout, an embedded console -- has a main document holding nothing but a
+  // wrapper, so this answered "no readable text on this page (it may be an app rather than a
+  // document - try snapshot)" about a page covered in text. That is wrong in the most expensive
+  // direction: it tells the caller to stop looking. Child frames are consulted only when the main
+  // document is thin, so an ordinary page reads exactly as it did before.
+  if (text.length < 200) {
+    const parts = [];
+    const kids = p.frames().filter((f) => f !== p.mainFrame()).slice(0, FRAME_CAP);
+    for (let i = 0; i < kids.length && parts.length < 4; i++) {
+      const t = await kids[i].evaluate(extract).catch(() => "");
+      // ANY text at all, not a minimum length: the frames this exists for are sometimes short (a
+      // consent step is three lines), and the frames it should skip -- trackers, pixels -- have no
+      // text whatsoever, so emptiness is the honest filter. A length floor picked by eye rejected a
+      // real 37-character consent step on the first test written against it.
+      if (t.trim()) parts.push(`--- frame f${i + 1}: ${kids[i].url().slice(0, 90)} ---\n${t}`);
+    }
+    if (parts.length) text = text ? `${text}\n\n${parts.join("\n\n")}` : parts.join("\n\n");
+  }
+  if (!text) return "no readable text on this page or in its frames (it may be an app rather than a document — try snapshot)";
 
   const total = Math.max(1, Math.ceil(text.length / chars));
 
@@ -580,10 +788,17 @@ async function collectFrames(p, opts) {
   let n = 0;
   for (const f of frames) {
     n++;
-    if (n > 8) break; // an ad-heavy page can carry dozens; past a handful this stops being useful
+    if (n > FRAME_CAP) break; // past a handful, frames are ads and trackers rather than the page
     try {
       const url = f.url();
-      if (!url || url === "about:blank") continue;
+      // A BLANK FRAME USED TO BE DROPPED IN SILENCE, and that silence is what made an iframe modal
+      // read as an empty page: the overlay was described, the frame inside it went unmentioned, and
+      // nothing said to look again. Name it -- "wait and ask again" is a different instruction from
+      // "there is nothing here", and only one of them is true.
+      if (!url || url === "about:blank") {
+        out.push("", `frame f${n}: still blank -- it has not finished loading. Snapshot again in a moment.`);
+        continue;
+      }
       const got = await f.evaluate(collect, { ...opts, limit: Math.min(opts.limit ?? 60, 25) });
       if (!got.lines.length) continue;
       const label = `frame f${n}: ${got.title || new URL(url).host}`;
@@ -611,7 +826,10 @@ export async function snapshot(opts = {}) {
   // Asking for the page in full resets what "changed" is measured against, so an explicit
   // snapshot always tells the whole truth and the next diff is honest about the same baseline.
   if (!opts.find && !opts.scope) lastSnap = out;
-  return out;
+  // The notes go in front of the page, never into lastSnap: the diff baseline has to stay the page
+  // itself, or the next action would report a warning as a change to the document.
+  const notes = takeSessionNotes();
+  return notes.length ? notes.join("\n") + "\n\n" + out : out;
 }
 
 /**
@@ -658,8 +876,57 @@ async function settle(p, ms = 2000) {
     // 250ms since the last DOM change AND since the last request STARTED. Both are timestamps,
     // so neither can get stuck the way a counter does; a page with a heartbeat settles between
     // beats instead of never settling at all.
-    if (quiet >= 200 && Date.now() - lastReq >= 200) return;
+    if (quiet >= 200 && Date.now() - lastReq >= 200) return await framesSettle(p);
     await p.waitForTimeout(40);
+  }
+  await framesSettle(p);
+}
+
+/**
+ * Wait for a child frame that is still ARRIVING.
+ *
+ * settle() watches the main frame alone, because __abMut and the request hooks belong to the main
+ * document. A modal that lives in a cross-origin iframe therefore settles instantly and wrongly:
+ * the main frame IS quiet, since all it did was add an overlay div. Measured 2026-12-08 on a
+ * Jobvite application form -- click("Apply Now") answered with a snapshot whose entire content was
+ * `overlay: "" covers 99% of the screen`, while the five-step form inside the iframe took another
+ * nine seconds to arrive. The honest reading of that reply is "I am blind", and an afternoon went
+ * into working around a capability that had been there all along.
+ *
+ * A blank-or-loading child frame is a POSITIVE signal that something is coming, unlike
+ * networkidle's wait for silence, so this returns the moment the frames are done and costs a page
+ * with no pending frames nothing at all.
+ */
+async function framesSettle(p, ms = 6000) {
+  const pending = async () => {
+    const out = [];
+    for (const f of p.frames().slice(0, FRAME_CAP + 1)) {
+      if (f === p.mainFrame() || f.isDetached()) continue;
+      // THE SRC IS THE QUESTION, NOT THE URL. A frame with no src is either one a script writes
+      // into or a srcdoc: the first NEVER reports itself complete, because document.write leaves
+      // the document open, and the second is complete the moment it exists. Neither is ever worth
+      // waiting for. Gating on the url instead looked correct on Chromium, which reports a
+      // script-written frame as about:blank -- and cost 6.3 SECONDS PER ACTION on Firefox, which
+      // reports that same frame as the PARENT's url, so the readyState branch ran, found "loading"
+      // and waited out the whole budget on a frame that would never finish. Measured on both
+      // engines over real HTTP, 2026-12-08; an earlier probe using setContent could not see the
+      // difference, because there the page's own url is about:blank too.
+      const src = await f.frameElement().then((h) => h.getAttribute("src")).catch(() => null);
+      if (!src || !src.trim() || /^about:/i.test(src.trim())) continue;
+      const url = f.url();
+      if (!url || url === "about:blank") { out.push(f); continue; } // somewhere to go, not there yet
+      // Navigated: ask it. A cross-origin frame cannot answer, and a real url is as much as can be
+      // asked of it; collectFrames then says plainly that its contents are unreadable.
+      const ready = await f.evaluate(() => document.readyState !== "loading").catch(() => true);
+      if (!ready) out.push(f);
+    }
+    return out;
+  };
+  if (!(await pending()).length) return;
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    await p.waitForTimeout(100);
+    if (!(await pending()).length) return;
   }
 }
 
@@ -731,27 +998,42 @@ export async function locate(target) {
   const m = t.match(/^(button|link|textbox|checkbox|radio|tab|menuitem|combobox|heading|option)\s+["“]?(.+?)["”]?$/i);
   // Exact name first, then a substring. Both used to be substring matches (Playwright's default), so
   // the exact pass never happened: 'button "Save"' pressed an earlier "Save draft" (2026-10-05).
-  const candidates = m
-    ? [p.getByRole(m[1].toLowerCase(), { name: m[2], exact: true }), p.getByRole(m[1].toLowerCase(), { name: m[2], exact: false })]
-    : [p.getByRole("button", { name: t }), p.getByRole("link", { name: t }), p.getByLabel(t), p.getByPlaceholder(t), p.getByText(t, { exact: false })];
-  for (const c of candidates) {
-    const n = await c.count().catch(() => 0);
-    const visible = [];
-    for (let i = 0; i < Math.min(n, 8); i++) if (await c.nth(i).isVisible().catch(() => false)) visible.push(c.nth(i));
-    if (!visible.length) continue;
-    // FIRST-MATCH-WINS WAS SILENTLY WRONG. On Google Groups "Create group" is both the sidebar
-    // button and the wizard's submit; taking the first one reopened the sidebar instead of
-    // creating the group, and nothing in the reply said a choice had been made. Still act on the
-    // first (usually right, and stopping would be worse), but record it so the reply can say so.
-    if (visible.length > 1) {
-      const where = await Promise.all(visible.slice(0, 4).map(async (v) => {
-        const d = await describe(v).catch(() => "element");
-        const box = await v.boundingBox().catch(() => null);
-        return box ? `${d} at ${Math.round(box.x)},${Math.round(box.y)}` : d;
-      }));
-      lastAmbiguity = `${visible.length} visible elements match ${JSON.stringify(t)} - used the first. Others: ${where.slice(1).join("; ")}. Pass a snapshot ref (e12) to be exact.`;
+  const candidatesIn = (root) => m
+    ? [root.getByRole(m[1].toLowerCase(), { name: m[2], exact: true }), root.getByRole(m[1].toLowerCase(), { name: m[2], exact: false })]
+    : [root.getByRole("button", { name: t }), root.getByRole("link", { name: t }), root.getByLabel(t), root.getByPlaceholder(t), root.getByText(t, { exact: false })];
+  // THE MAIN FRAME FIRST, THEN THE CHILD FRAMES, because a page-level getByRole does not reach
+  // into an iframe. So a description could only ever find main-frame elements, and anything inside
+  // a modal, a payment form or an embedded application was addressable only by a ref dug out of a
+  // snapshot by hand -- which is what every step of a Jobvite application cost on 2026-12-08, with
+  // the tool looking incapable of something it could already do. Main-frame precedence is kept
+  // exactly as it was: a frame is consulted only when nothing in the page itself matched, so no
+  // target that used to resolve resolves differently now.
+  // Capped for that reason and for cost: each root is up to five queries, and locateOrExplain
+  // retries this every 250ms for four seconds whenever the target is not there yet.
+  const roots = [p, ...p.frames().filter((f) => f !== p.mainFrame()).slice(0, FRAME_CAP)];
+  for (let ri = 0; ri < roots.length; ri++) {
+    for (const c of candidatesIn(roots[ri])) {
+      const n = await c.count().catch(() => 0);
+      const visible = [];
+      for (let i = 0; i < Math.min(n, 8); i++) if (await c.nth(i).isVisible().catch(() => false)) visible.push(c.nth(i));
+      if (!visible.length) continue;
+      // FIRST-MATCH-WINS WAS SILENTLY WRONG. On Google Groups "Create group" is both the sidebar
+      // button and the wizard's submit; taking the first one reopened the sidebar instead of
+      // creating the group, and nothing in the reply said a choice had been made. Still act on the
+      // first (usually right, and stopping would be worse), but record it so the reply can say so.
+      if (visible.length > 1) {
+        const where = await Promise.all(visible.slice(0, 4).map(async (v) => {
+          const d = await describe(v).catch(() => "element");
+          const box = await v.boundingBox().catch(() => null);
+          return box ? `${d} at ${Math.round(box.x)},${Math.round(box.y)}` : d;
+        }));
+        lastAmbiguity = `${visible.length} visible elements match ${JSON.stringify(t)} - used the first. Others: ${where.slice(1).join("; ")}. Pass a snapshot ref (e12) to be exact.`;
+      }
+      // Which frame it came from is not a detail: the refs in that frame are spelled f2e7, and a
+      // caller who does not know it matched in a frame cannot address its siblings at all.
+      if (ri > 0) lastFrameHit = `matched inside frame f${ri}, not the page itself - elements there are addressed as f${ri}eN, and a ref is exact where a description is a guess.`;
+      return visible[0];
     }
-    return visible[0];
   }
   return null;
 }
@@ -827,6 +1109,10 @@ export async function locateOrExplain(target, { waitMs = 4000 } = {}) {
 // that it picked one of several rather than leaving the caller to find out from the result.
 let lastAmbiguity = null;
 export const takeAmbiguity = () => { const a = lastAmbiguity; lastAmbiguity = null; return a; };
+
+// Set by locate() when the match came from inside a child frame rather than the page.
+let lastFrameHit = null;
+export const takeFrameHit = () => { const f = lastFrameHit; lastFrameHit = null; return f ? [f] : []; };
 
 // Set by locateOrExplain() when nothing matched, saying WHICH kind of miss it was.
 let lastMiss = null;
@@ -989,7 +1275,7 @@ function diffSnap(prev, next) {
 
 async function after(p, before, notes, { snap = true } = {}) {
   await settle(p, 3000);
-  const out = [...notes, ...takeDialogs()];
+  const out = [...notes, ...takeDialogs(), ...takeSessionNotes(), ...takeFrameHit()];
   const moved = p.url() !== before;
   if (moved) out.push(`now at ${p.url()}`);
   if (snap) {

@@ -8,6 +8,21 @@ description: How to drive a web page you did not write - read it cheaply, click 
 Playwright was built to test pages you wrote, where you know the selectors. An agent is working
 pages it has never seen. These tools are shaped for the second case.
 
+## First: are you the signed-in person, or a stranger?
+
+Most real work is behind a login, and you cannot log in — 2FA makes it impossible and doing it on
+someone's behalf is not the job. So the session is arranged for you, and **the reply tells you when
+it was not**:
+
+- `thinbrowser: attached to Chrome/... found by TB_CDP=auto` — you are on their browser. Good.
+- `thinbrowser: could not attach ... you are NOT on the owner's signed-in session` — **stop and say
+  so.** Every page behind a login will show you a login page, and if you treat that as the truth you
+  will report a dashboard as empty, a product as unpublished, or a site as blocking automation. It
+  is none of those; it is the wrong browser. The fix is theirs to make, not yours to work around.
+
+A sign-in page that refuses you with no explanation usually means this, not a blocked site. Check
+for the note before concluding anything about the site.
+
 ## Read the page before acting on it
 
 `open <url>` and `snapshot` return a compact outline, not a whole-page accessibility dump:
@@ -33,6 +48,36 @@ Narrow instead of paging through everything: `snapshot find:"Email"` or `snapsho
   most design systems actually ship.
 - `next` presses the page's forward button, for wizards.
 - A confirm dialog ("are you sure?") is **dismissed** unless the click passed `confirm: true`.
+
+## A modal is often not in the page
+
+Payment forms, consent dialogs, application forms and embedded editors are iframes. Their elements
+are addressed with the frame in the ref — `[f1e3] button "I AGREE"` is element 3 in frame 1 — and
+they behave like any other ref.
+
+Two things follow:
+
+- A description (`'button "I AGREE"'`) searches the page first and then each frame, and the reply
+  says which frame it matched. That is usable, but once you have a ref, use the ref.
+- A snapshot that is nothing but `overlay: "" covers 99% of the screen` means the modal's frame has
+  not arrived. You are not blind and the page is not empty. The frame is waited for and then named
+  (`frame f1: still blank — it has not finished loading`), so **snapshot again** rather than
+  concluding the click failed. If `read` says a page has no text, it will have read the frames too
+  before saying so.
+
+A frame on another origin that cannot be read is named as unreadable, which is a different fact
+from not being there.
+
+## Several actions that must not be interrupted
+
+`steps` runs a list of actions in one call and stops at the first one that fails, naming it. Use it
+when a flow would be broken by stopping halfway — a multi-step form whose draft is rebuilt from
+scratch on every entry is the clear case. It also saves a round-trip per action, which is the slow
+part.
+
+`fill` sets a value and fires one input event, which is right for almost every field. `type` presses
+the keys one at a time; reach for it only when a field ignores a set value — a masked input, or a
+submit button gated on real keydown events.
 
 ## When a page will not behave
 

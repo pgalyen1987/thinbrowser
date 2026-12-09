@@ -3,6 +3,91 @@
 Every entry says what was wrong, because that is the useful half. Numbers are from
 `npm run bench` on the day, against the snapshot Playwright's MCP server sends.
 
+## 1.0.0 (2026-12-08)
+
+1.0 because the thing this exists for now works on both engines it claims to support, the blind
+spot that made it look incapable is gone, and the failure that made its answers untrustworthy
+announces itself instead of hiding. Nothing here is new surface: it is four things that were
+already supposed to work.
+
+(0.11.0 was tagged but never published; npm went from 0.10.0 to this.)
+
+- **A modal in an iframe no longer reads as an empty page.** `settle` watched the main frame,
+  because the mutation observer and the request hooks belong to the main document -- so a click that
+  opened a cross-origin modal settled instantly and wrongly. The main frame WAS quiet; all it had
+  done was add an overlay div. Measured on a Jobvite application form: `click("Apply Now")` answered
+  with a snapshot whose entire content was `overlay: "" covers 99% of the screen`, while the
+  five-step form inside the iframe took another nine seconds to arrive. The honest reading of that
+  reply is "I am blind", and an afternoon went into working around a capability that had been there
+  the whole time. A loading child frame is now waited for (up to 6s, exiting the moment it is done)
+  and then **named** rather than dropped in silence, because "wait and ask again" is a different
+  instruction from "there is nothing here". A frame that was never given a `src` -- the ad-slot
+  pattern, written into by script -- is not waited for, or every click on an ad-heavy page would pay
+  that budget; there is a test that measures exactly that. **Which frames those are is decided by
+  the `src` attribute, not by the frame's url,** and that distinction is the whole fix: Chromium
+  reports a script-written frame as `about:blank`, so gating on the url looked correct, while
+  Firefox reports that same frame as the PARENT's url -- so the readyState branch ran, found
+  `loading` (a `document.write` with no `close()` leaves the document open for good) and waited out
+  the entire budget. Measured at **6.4 seconds per action on Firefox against 0.3 on Chromium**,
+  before the fix, and 0.35 after. An earlier probe missed it because it built the page with
+  `setContent`, where the page's own url is `about:blank` too and the two engines look identical.
+- **A description reaches into frames.** `locate` used page-level `getByRole`, which does not pierce
+  an iframe, so anything inside a modal, a payment form or an embedded application could be
+  addressed only by a ref dug out of snapshot text by hand. Every step of that same application
+  form cost exactly that. The page is searched first and each child frame after, so no target that
+  used to resolve resolves differently, and the reply says which frame matched -- without that, a
+  caller cannot address the frame's other elements, which are spelled `f1e3`.
+- **`TB_CDP=auto` finds the port instead of being told it, and a failed attach is no longer
+  whispered.** The expensive version of this bug: configured for 9222 while Chrome listened on
+  9224, so every attach failed, every session fell back to a signed-out profile, and the only
+  warning went to the MCP server's stderr -- where no agent reads. Sign-in pages then refused that
+  fallback browser for looking automated, and the conclusion drawn was "Google blocks automation"
+  rather than "the port is wrong". Weeks of work were done signed out while every reply looked
+  normal. `auto` tries 9222, 9224 and 9333 and checks each is really a browser before connecting; a
+  number nobody keeps in sync cannot go stale. Attach failures, fallbacks and profile substitutions
+  now ride back in the reply itself.
+- **Firefox can reach your logins.** It could not before, at all: attaching is Chromium-only, so
+  `TB_BROWSER=firefox` meant a browser with an empty cookie jar and no way to fill it, and anything
+  behind a login was simply unreachable. Firefox's way in is the profile rather than the process, so
+  `TB_FIREFOX_PROFILE=default` copies the session out of a real profile and starts Firefox on the
+  copy -- 0 cookies before, 995 across 209 hosts after, on the machine this was written on. A copy
+  because Firefox takes an exclusive lock on a live profile, and because this tool's writes have no
+  business in the browser you use. `default` resolves to the profile Firefox would actually open,
+  which is not always the one flagged `Default=1`: an `[Install...]` block pins one, and on the test
+  machine the flagged profile was an empty 8KB shell while the pinned one held all 995 cookies.
+  **Cookies, saved logins and permissions come across; a session kept only in `localStorage` does
+  not**, so a site that works that way still looks signed out.
+- **A profile another process has open no longer kills the session.** Firefox refuses to open a
+  profile that is already open; Chromium tolerates it. That difference is why the Firefox suite was
+  flaky where the Chromium one was green -- `node --test` runs its files in parallel and they shared
+  one profile -- and it hits real use just as hard: an unattended run beside an interactive session
+  died with `Firefox is already running, but is not responding`, a message about a browser the
+  caller never started and cannot go and close. A locked profile now falls back to a numbered one
+  and **says so**, because a separate profile does not have the logins the shared one does, and an
+  unannounced substitution like that is the same class of bug as the silent CDP fallback above.
+  Numbered rather than per-process so the directories are reused instead of accumulating one per
+  run. Measured with five simultaneous sessions: all five got a browser, three of them on the
+  fallback.
+- **A launch failure names its own fix.** A Firefox that crashes leaves a `lock` symlink pointing at
+  a dead process id inside *Playwright's install directory*, and Playwright validates dependencies
+  by stat-ing every file there -- so one dangling link fails the launch with a bare `ENOENT` about a
+  file nobody has heard of. Firefox was unlaunchable on the development machine from 2026-10-05 to
+  2026-12-08 for precisely that: two months in which the engine looked broken, `playwright install`
+  exited 0 without fixing it, and the error named no remedy. One `rm` fixed it. That case, and a
+  missing browser binary, now come back saying what to run.
+- **The suite is green on both engines for the first time in a month.** CI had failed every run
+  back to 2026-11-09, so "all three engines run the whole suite in CI" was a statement of intent.
+  Four of the Firefox failures were the bugs above; the rest were the suite lying about itself:
+  `test/cdp.test.mjs` says in its own comments that it needs a Chromium *however `TB_BROWSER` is
+  set*, and never said so to the module -- which reads `TB_BROWSER` once at import -- so on the
+  Firefox job all six of its attach tests launched Firefox, correctly declined to attach, and went
+  red about a thing that was never attempted. And the `cdp` tool is Chromium-only by design and
+  says so politely on another engine; its two tests asserted the success text regardless of engine,
+  turning that correct refusal into two more red tests. Both now skip or force the engine they
+  actually need.
+- Fixed: the plugin manifests shipped a version behind the package, and the MCP server's tool list
+  had grown `cdp` and `type` without the test that guards it being told.
+
 ## 0.11.0 (2026-12-06)
 
 Two escape hatches a live bug-bounty session kept reaching for and not finding.

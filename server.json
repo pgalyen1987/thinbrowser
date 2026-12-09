@@ -6,19 +6,19 @@
     "url": "https://github.com/pgalyen1987/thinbrowser",
     "source": "github"
   },
-  "version": "0.10.0",
+  "version": "1.0.0",
   "packages": [
     {
       "registryType": "npm",
       "identifier": "thinbrowser",
-      "version": "0.10.0",
+      "version": "1.0.0",
       "transport": {
         "type": "stdio"
       },
       "environmentVariables": [
         {
           "name": "TB_CDP",
-          "description": "Attach to a browser that is already running and already signed in, instead of launching a fresh one. A port (9224) or a full URL.",
+          "description": "Attach to a browser that is already running and already signed in, instead of launching a fresh one. Set to auto to find it (tries 9222, 9224, 9333), or name a port (9224) or a full URL. Chromium only; Firefox uses TB_FIREFOX_PROFILE.",
           "isRequired": false
         },
         {
@@ -56,6 +56,16 @@
           "description": "Path to the env file fill_secret reads, so a password reaches the page without passing through the model. Default ~/.config/rebel-studios/creds.env.",
           "isRequired": false,
           "isSecret": true
+        },
+        {
+          "name": "TB_FIREFOX_PROFILE",
+          "description": "Give Firefox your logins. Firefox cannot be attached to, so this copies the session out of a real Firefox profile (default, a name from profiles.ini, or a path) and starts Firefox on the copy. Cookies and saved logins come across; a session kept only in localStorage does not.",
+          "isRequired": false
+        },
+        {
+          "name": "TB_CDP_STRICT",
+          "description": "Set to 1 to fail when an attach fails, rather than falling back to this tool's own signed-out profile. For work that is pointless signed out.",
+          "isRequired": false
         }
       ]
     }

@@ -62,14 +62,20 @@ Each row is a thing that cost us time first, then got a tool.
 | A bot wall snapshots like an empty site | A challenge or block page is named — `blocked: this is an interstitial bot check (Cloudflare)` — instead of coming back as a page with nothing on it. It reports the wall; it does not get around one. |
 | Wizards need "Next" found by hand every step | `next` presses the page's forward button, preferring one inside a form or dialog. |
 | An iframe snapshots as nothing at all | Child frames are collected too and their refs prefixed — `[f1e3] button "Pay now"`. A card form, a consent dialog and an embedded editor are all iframes, so "the page looks empty" was a silent and common failure. A frame on another origin is named as unreadable rather than dropped. |
+| A modal in an iframe arrives after the click returns | A frame that is still loading is waited for, then **named** if it still has not arrived — because a page settles the instant its main document goes quiet, and adding an overlay div is all the main document does. Without this, `click("Apply Now")` answered `overlay: "" covers 99% of the screen` and nothing else, nine seconds before the form inside it existed. A frame that was never given a `src` is not waited for, so an ad slot costs nothing. |
+| A target inside a frame needs its ref looked up by hand | `'button "I AGREE"'` searches the page and then each child frame, and the reply says which frame matched, so you can address its siblings as `f1e3`. A page-level role query does not pierce an iframe, which made every step of an embedded form a snapshot-and-parse exercise. |
+| `read` says a page has no text when the text is in a frame | When the main document is thin, `read` reads the child frames and labels them. An embedded application's main document is a wrapper, so the old answer — "no readable text on this page, try snapshot" — was wrong in the direction that tells you to stop looking. |
 | A link opens a tab and there is no way back | `tabs` lists them (marking the one being driven), switches by index or URL substring, and closes one of its own. Attached to someone's browser, it never closes a tab they opened. |
 | The page as prose, not as controls | `read` strips the navigation and furniture and returns the writing, in slices for a long page. `find` returns a window **centred on** your phrase rather than whichever slice it started in. The snapshot says what you can do; this says what it says. |
 | A download goes nowhere | The browser discards downloads unless something asks for them, so "Export CSV" appeared to do nothing. They save to disk and `downloads` lists them with their paths, and `waitSeconds` waits for one to land, because a download arrives after the click returns. |
 | A bot wall is blocking a page you are allowed to see | `solve` reopens it in a **visible window** so you clear the challenge yourself, then carries on. The profile is persistent, so later runs go straight through headless. It asks the human who is already sitting there; it does not spoof anything. |
-| You are signed in, but the tool is not | `TB_CDP=9224` drives a browser that is already running and already signed in, so every tool works against that session. Closing detaches instead of shutting their browser. |
+| You are signed in, but the tool is not | `TB_CDP=auto` finds the browser you already have open and signed in (9222, 9224, 9333) and drives that session; `TB_CDP=9224` names a port outright. Closing detaches instead of shutting their browser. |
+| An attach fails and nothing says so | A failed attach, and the fallback to a signed-out profile, come back **in the reply** rather than only on the server's stderr. A port number that has gone stale otherwise produces a browser that is logged out of everything while every answer still looks normal — and sign-in pages refusing it read as "this site blocks automation". `TB_CDP_STRICT=1` fails instead of falling back. |
+| Firefox can reach none of your logins | `TB_FIREFOX_PROFILE=default` copies the session out of a real Firefox profile and starts Firefox on the copy, because Firefox cannot be attached to at all. Cookies, saved logins and permissions come across; a session kept only in `localStorage` does not. |
 
 Also: `fill`, `upload` (file inputs, or an Upload button that opens a chooser), `press`, `back`,
-`js` (the escape hatch), `close`. Dialogs never block a page silently: alerts are acknowledged, a
+`type` (real per-key keystrokes, for a field that ignores a set value), `cdp` (raw DevTools, for
+anything the curated tools do not cover — Chromium only), `js` (the escape hatch), `close`. Dialogs never block a page silently: alerts are acknowledged, a
 confirm is dismissed unless the click passed `confirm: true`, and the reply quotes what either said.
 
 ## Why `network` earns its place
@@ -115,11 +121,28 @@ twenty characters and never had the problem. Both numbers are in the benchmark.
   `TB_EPHEMERAL=1` uses a throwaway context; `TB_HEADED=1` shows the window.
 - `TB_PROFILE` and `TB_CREDS` move the profile and the credentials file.
 - Replies name elements by their label, never by a field's value — a value can be a secret.
-- `TB_CDP=9224` (a port or a full URL) attaches to a browser already running with
-  `--remote-debugging-port=9224`, for the case where logging in is not something to automate: 2FA
-  makes it impossible and doing it on someone's behalf is not the job. It opens its own page, never
-  navigates theirs, and `close` detaches rather than shutting their browser. `cli/attach.mjs` does
-  the same for one-off scripts outside the MCP (it reads `TB_CDP_PORT` first, then `TB_CDP`).
+- **`TB_CDP=auto` attaches to whichever browser is listening** (it tries 9222, 9224, 9333 and
+  checks each is really a browser before connecting). Prefer it to a port number, because a port
+  number goes stale: this tool shipped for weeks configured for 9222 while Chrome was on 9224, so
+  every attach failed, every session quietly used a signed-out profile, and the sign-in pages that
+  then refused it were read as "Google blocks automation". A number nobody has to keep in sync
+  cannot go stale. `TB_CDP=9224` (a port or a full URL) still names one outright.
+  Attaching exists because logging in is not something to automate: 2FA makes it impossible and
+  doing it on someone's behalf is not the job. It opens its own page, never navigates theirs, and
+  `close` detaches rather than shutting their browser. `cli/attach.mjs` does the same for one-off
+  scripts outside the MCP (it reads `TB_CDP_PORT` first, then `TB_CDP`).
+- **When an attach fails, the reply says so** — not just the server's stderr. A fallback to the
+  tool's own signed-out profile used to be announced only on a channel no agent reads, so a session
+  that could reach nothing behind a login looked exactly like one that could. `TB_CDP_STRICT=1`
+  fails outright instead, for work that is pointless signed out.
+- **`TB_FIREFOX_PROFILE=default` gives Firefox your logins.** Firefox cannot be attached to —
+  `connectOverCDP` speaks the DevTools protocol and Playwright's Firefox does not — so the route in
+  is the profile rather than the process: this copies the session out of a real Firefox profile
+  (`default`, a name from `profiles.ini`, or a path) and starts Firefox on the copy. A copy because
+  Firefox holds an exclusive lock on a live profile, and because this tool's writes have no business
+  in the browser you use. Cookies, saved logins and site permissions come across; **a session kept
+  only in `localStorage` does not**, so a site that works that way still looks signed out. Sign in
+  again in Firefox and the copy refreshes itself on the next launch.
 - `TB_DOWNLOADS` moves where downloads land (default `~/.cache/thinbrowser/downloads`).
 - **WebKit on a distro that is not Ubuntu 24.04:** `npx playwright install-deps webkit` fails on
   Kali and Debian testing, because it apt-gets Ubuntu package names that do not exist there
@@ -143,18 +166,31 @@ twenty characters and never had the problem. Both numbers are in the benchmark.
 - All three engines run the whole suite in CI: Chromium, Firefox and WebKit. `TB_BROWSER` picks
   one, and each keeps its own profile directory.
 - **Attaching (`TB_CDP`) is Chromium-only**, because it speaks the DevTools protocol and Playwright's
-  Firefox and WebKit builds do not. So `TB_BROWSER=firefox` and `TB_CDP` together cannot drive your
-  running Firefox: you get Playwright's own Firefox, in its own profile, with none of your
-  extensions and none of your logins. If what you need is a signed-in session or an installed
-  extension (a wallet, a password manager), it has to be a Chromium you started with
-  `--remote-debugging-port`.
+  Firefox and WebKit builds do not. Firefox reaches your logins a different way —
+  `TB_FIREFOX_PROFILE` copies the session out of a real profile — and the two are not equivalent:
+  attaching drives the live browser, so it is current and it has your extensions; a profile copy is
+  a point in time, carries cookies and saved logins but not `localStorage`, and has no extensions at
+  all. WebKit has neither. If what you need is an installed extension (a wallet, a password
+  manager), it has to be a Chromium you started with `--remote-debugging-port`.
 - The first eight child frames are collected, in document order; an ad-heavy page with dozens is capped.
+- A child frame that is still loading is **waited for** (up to 6s) and then **named** rather than
+  dropped, so a modal that lives in an iframe is no longer reported as a page with an overlay and
+  nothing on it. A frame that was never given a `src` — the ad-slot pattern, written into by script
+  — is not waited for, or every click on an ad-heavy page would pay that budget. A description such
+  as `button "I AGREE"` searches the page first and then each child frame, and the reply says which
+  frame it matched in, because elements there are addressed as `f1e3`.
 - `snapshot` describes interactive elements and headings. For the prose, use `read`.
 - `network` starts recording when the server starts driving, so it has nothing from before that.
   `thirdParty` tells sites apart without a public-suffix list: it knows country domains like
   `example.co.uk`, but two sites on one shared host such as `github.io` count as the same site.
 - One server drives one tab at a time. Agents that share a server (subagents of one session) share
   that tab, so give each its own server if they browse at the same moment.
+- **Two servers on one machine do not fight over the profile any more.** Firefox refuses to open a
+  profile that is already open (Chromium tolerates it), so a second session used to die with
+  "Firefox is already running, but is not responding" — about a browser the caller never started.
+  A locked profile now falls back to a numbered one and says so in the reply, because that profile
+  does not carry the logins the shared one does. Up to eight concurrent sessions; past that it
+  reports the lock rather than inventing more profiles.
 - Every call answers within `TB_CALL_TIMEOUT` seconds (default 120), plus any wait it was asked for
   (`solve`, `wait`, `downloads`). The browser work itself is not cancelled.
 
